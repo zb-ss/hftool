@@ -179,3 +179,37 @@ def test_benchmark_suite_has_first_plus_four_warm_cases():
         "human_detail",
         "wide_composition",
     }
+
+
+def test_vae_tiling_uses_the_vae_when_the_pipeline_lacks_it(isolated_diffusion_runtime, monkeypatch):
+    """Newer pipelines only expose tiling on the VAE; large images then decode in tiles."""
+    from hftool.core.executor import build_model_runtime_kwargs
+    from hftool.core.models import get_model_info
+    from hftool.tasks.diffusion_utils import load_catalog_pipeline
+
+    calls = []
+
+    class _Vae:
+        def enable_slicing(self):
+            calls.append("slicing")
+
+        def enable_tiling(self):
+            calls.append("tiling")
+
+    class _VaeOnlyPipeline:
+        @classmethod
+        def from_pretrained(cls, model, **kwargs):
+            pipeline = cls()
+            pipeline.vae = _Vae()
+            return pipeline
+
+        def to(self, device):
+            return self
+
+    fake_diffusers, _ = isolated_diffusion_runtime
+    monkeypatch.setattr(fake_diffusers, "Flux2KleinPipeline", _VaeOnlyPipeline, raising=False)
+    info = get_model_info("text-to-image", "flux2-klein-4b")
+    load_kwargs, _ = build_model_runtime_kwargs(info)
+    load_catalog_pipeline("/models/base", device="cpu", requested_dtype=None, load_kwargs=load_kwargs)
+
+    assert calls == ["slicing", "tiling"]

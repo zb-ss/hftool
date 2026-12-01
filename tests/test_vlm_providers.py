@@ -3,6 +3,14 @@
 import pytest
 
 
+@pytest.fixture
+def no_genai_config(monkeypatch):
+    """Fallback tests exercise retry logic, not the optional google-genai SDK config."""
+    from hftool.io.vlm_providers import GoogleVLMProvider
+
+    monkeypatch.setattr(GoogleVLMProvider, "_gen_config", lambda self: None)
+
+
 def test_parse_vlm_model_normalizes_cloud_prefix_and_whitespace():
     from hftool.io.vlm_providers import parse_vlm_model
 
@@ -62,7 +70,7 @@ def test_google_provider_should_try_fallback_for_missing_model_error():
     assert GoogleVLMProvider._should_try_fallback(RuntimeError("404 model not found"))
 
 
-def test_google_provider_falls_back_to_stable_model(monkeypatch):
+def test_google_provider_falls_back_to_stable_model(monkeypatch, no_genai_config):
     from hftool.io.vlm_providers import GoogleVLMProvider
 
     class _FakeResponse:
@@ -81,6 +89,34 @@ def test_google_provider_falls_back_to_stable_model(monkeypatch):
 
     provider = GoogleVLMProvider(model_name="gemini-3-flash-preview", api_key="test-key")
     provider._client = _FakeClient()
+
+    response = provider._generate_with_fallback("ping")
+
+    assert response.text == "ok"
+    assert provider.model_name != "gemini-3-flash-preview"
+
+
+def test_google_provider_falls_back_when_thinking_config_already_disabled(no_genai_config):
+    """A later call (thinking config already off) must still reach the fallback models."""
+    from hftool.io.vlm_providers import GoogleVLMProvider
+
+    class _FakeResponse:
+        def __init__(self, text: str):
+            self.text = text
+
+    class _FakeModels:
+        def generate_content(self, model, contents, config):
+            if model == "gemini-3-flash-preview":
+                raise RuntimeError("404 model not found")
+            return _FakeResponse("ok")
+
+    class _FakeClient:
+        def __init__(self):
+            self.models = _FakeModels()
+
+    provider = GoogleVLMProvider(model_name="gemini-3-flash-preview", api_key="placeholder")
+    provider._client = _FakeClient()
+    provider._disable_thinking_config = True
 
     response = provider._generate_with_fallback("ping")
 

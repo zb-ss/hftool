@@ -164,7 +164,7 @@ def run_interactive_setup() -> bool:
     click.echo("")
     options = [
         ("1", "NVIDIA GPU (CUDA)", "pip install torch torchvision torchaudio"),
-        ("2", "AMD GPU (ROCm 6.2)", "pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/rocm6.2"),
+        ("2", "AMD GPU (ROCm 10.0)", "pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/rocm10.0"),
         ("3", "Apple Silicon (MPS)", "pip install torch torchvision torchaudio"),
         ("4", "CPU only", "pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu"),
         ("5", "Skip (install manually later)", None),
@@ -300,7 +300,7 @@ def ensure_pytorch_ready() -> bool:
         click.echo("")
         click.echo("Install PyTorch manually:")
         click.echo("  # NVIDIA: pip install torch torchvision torchaudio")
-        click.echo("  # AMD ROCm: pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/rocm6.2")
+        click.echo("  # AMD ROCm: pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/rocm10.0")
         click.echo("  # CPU: pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu")
         click.echo("")
         return False

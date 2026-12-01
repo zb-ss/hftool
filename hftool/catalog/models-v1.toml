@@ -6,6 +6,9 @@ verified = "2026-08-23"
 [runtime.gpu_selection]
 safety_reserve_gb = 2.0
 display_penalty_gb = 4.0
+# GPUs with less dedicated VRAM than this are treated as integrated (APU) graphics
+# and skipped when a discrete GPU is present.
+integrated_max_vram_gb = 2.0
 
 [tasks."text-to-image".models."z-image-turbo"]
 repo_id = "Tongyi-MAI/Z-Image-Turbo"
@@ -522,6 +525,24 @@ dependencies = ["kokoro>=0.8.0"]
 
 [tasks."text-to-speech".models."kokoro".inference]
 sample_rate = 24000
+voice = "af_heart"
+
+[tasks."text-to-speech".models."phonon"]
+repo_id = "gradium/phonon-31m-en"
+revision = "92741c5b07d085ff840e26fea8ce43110b87852f"
+name = "Phonon 31M English"
+model_type = "custom"
+size_gb = 0.1
+default = false
+description = "Small English TTS with a large voice catalog; fast on CPU (31M params, Apache 2.0)"
+status = "standard"
+license = "Apache-2.0"
+commercial_use = true
+dependencies = ["ptts>=0.8.0,<0.9"]
+
+[tasks."text-to-speech".models."phonon".inference]
+sample_rate = 24000
+voice = "Hadley"
 
 [tasks."text-to-speech".models."chatterbox"]
 repo_id = "ResembleAI/chatterbox"

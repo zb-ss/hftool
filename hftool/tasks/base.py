@@ -4,6 +4,20 @@ from abc import ABC, abstractmethod
 from typing import Any, Dict, Optional
 
 
+def consume_seed(kwargs: Dict[str, Any]) -> None:
+    """Take ``seed`` out of ``kwargs`` and seed torch with it.
+
+    The CLI adds a seed to every run so it can be reproduced. Transformers pipelines
+    reject generate() arguments they do not use, so the seed must not reach them.
+    """
+    seed = kwargs.pop("seed", None)
+    if seed is None:
+        return
+    import torch
+
+    torch.manual_seed(int(seed))
+
+
 class BaseTask(ABC):
     """Abstract base class for all task handlers.
     
@@ -120,16 +134,23 @@ class BaseTask(ABC):
         
         # Merge remaining kwargs into infer_kwargs
         infer_kwargs = {**self.get_default_kwargs(), **infer_kwargs, **kwargs}
-        
-        # Load pipeline if not already loaded
-        if self._pipeline is None:
-            self._pipeline = self.load_pipeline(model, **load_kwargs)
-        
-        # Validate input
+
         validated_input = self.validate_input(input_data)
-        
-        # Run inference
-        result = self.run_inference(self._pipeline, validated_input, **infer_kwargs)
+        while True:
+            try:
+                if self._pipeline is None:
+                    self._pipeline = self.load_pipeline(model, **load_kwargs)
+                result = self.run_inference(self._pipeline, validated_input, **infer_kwargs)
+                break
+            except Exception as error:
+                # With automatic placement, running out of VRAM moves the model to the
+                # next placement (more GPUs, then CPU offload) and tries again.
+                from hftool.core.device import escalate_placement_after_oom
+
+                retry_message = escalate_placement_after_oom(error)
+                if retry_message is None:
+                    raise
+                self._release_for_retry(retry_message)
         
         # Save output if path provided
         if output_path:
@@ -152,6 +173,22 @@ class BaseTask(ABC):
         Override this method to add custom cleanup logic.
         """
         self._pipeline = None
+
+    def _release_for_retry(self, message: str) -> None:
+        """Drop the loaded pipeline and free GPU memory before a placement retry."""
+        import gc
+        import sys
+
+        print(message, file=sys.stderr, flush=True)
+        self.cleanup()
+        self._pipeline = None
+        gc.collect()
+        try:
+            import torch
+        except ImportError:
+            return
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
 
 
 class TextInputMixin:

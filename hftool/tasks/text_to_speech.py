@@ -1,12 +1,12 @@
 """Text-to-speech task handler.
 
-Supports Kokoro, Chatterbox, Bark, and MMS-TTS.
+Supports Kokoro, Phonon, Chatterbox, Bark, and MMS-TTS.
 """
 
 import os
 import subprocess
 from typing import Any, Dict, Optional
-from hftool.tasks.base import BaseTask, TextInputMixin
+from hftool.tasks.base import BaseTask, TextInputMixin, consume_seed
 from hftool.io.output_handler import save_audio
 
 
@@ -15,6 +15,7 @@ class TextToSpeechTask(TextInputMixin, BaseTask):
 
     Supported models:
     - Kokoro (hexgrad/Kokoro-82M) - default, lightweight, CPU-capable
+    - Phonon (gradium/phonon-31m-en) - small CPU TTS with a large voice catalog
     - Chatterbox (ResembleAI/chatterbox) - voice cloning, emotion control
     - Bark (suno/bark, suno/bark-small) - high quality
     - MMS-TTS (facebook/mms-tts-*) - lightweight, multilingual
@@ -23,6 +24,9 @@ class TextToSpeechTask(TextInputMixin, BaseTask):
     # Model-specific default configurations
     MODEL_CONFIGS: Dict[str, Dict[str, Any]] = {
         "kokoro": {
+            "sample_rate": 24000,
+        },
+        "phonon": {
             "sample_rate": 24000,
         },
         "chatterbox": {
@@ -45,6 +49,30 @@ class TextToSpeechTask(TextInputMixin, BaseTask):
         self._model_type: Optional[str] = None  # "kokoro", "chatterbox", "bark", "mms-tts", etc.
         self._sample_rate: int = 24000
 
+    # Options users pass after "--" arrive as inference kwargs, but these must be known
+    # when the model loads: ptts sizes its CPU thread pool once, at load time.
+    LOAD_TIME_OPTIONS = ("threads",)
+
+    def execute(
+        self,
+        model: str,
+        input_data: Any,
+        output_path: Optional[str] = None,
+        **kwargs,
+    ) -> Any:
+        """Run the pipeline, moving load-time options out of the inference kwargs."""
+        load_kwargs = dict(kwargs.pop("load_kwargs", None) or {})
+        infer_kwargs = dict(kwargs.pop("infer_kwargs", None) or {})
+        for key in self.LOAD_TIME_OPTIONS:
+            # Command-line values (kwargs) win over catalog defaults (infer_kwargs).
+            for source in (infer_kwargs, kwargs):
+                if key in source:
+                    load_kwargs[key] = source.pop(key)
+        return super().execute(
+            model, input_data, output_path,
+            load_kwargs=load_kwargs, infer_kwargs=infer_kwargs, **kwargs,
+        )
+
     def _get_model_config(self, model: str) -> Dict[str, Any]:
         """Get default config for a specific model."""
         model_lower = model.lower()
@@ -60,6 +88,8 @@ class TextToSpeechTask(TextInputMixin, BaseTask):
         model_lower = model.lower()
         if "kokoro" in model_lower:
             return "kokoro"
+        if "phonon" in model_lower:
+            return "phonon"
         if "chatterbox" in model_lower:
             return "chatterbox"
         if "mms-tts" in model_lower:
@@ -97,6 +127,8 @@ class TextToSpeechTask(TextInputMixin, BaseTask):
 
         if self._model_type == "kokoro":
             return self._load_kokoro(device, **kwargs)
+        elif self._model_type == "phonon":
+            return self._load_phonon(model, **kwargs)
         elif self._model_type == "chatterbox":
             return self._load_chatterbox(device, **kwargs)
         elif self._model_type == "glmtts":
@@ -125,6 +157,37 @@ class TextToSpeechTask(TextInputMixin, BaseTask):
             "pipeline": pipe,
             "device": device,
         }
+
+    def _load_phonon(self, model: str, **kwargs) -> Dict[str, Any]:
+        """Load a Phonon checkpoint through the ptts runtime (CPU only).
+
+        Args:
+            model: Local checkpoint directory, or a Hub repo id / ``hf://`` reference.
+            **kwargs: ``revision`` pins a Hub repo; ``threads`` sizes the CPU pool
+                (``1`` with a fixed ``seed`` repeats a line on every run, up to
+                inaudible one-bit rounding); ``lang`` selects text normalization (default ``"en"``).
+        """
+        from hftool.utils.deps import check_dependency
+        check_dependency("ptts", extra="with_tts_phonon")
+
+        import ptts
+
+        threads = kwargs.get("threads")
+        if threads is not None:
+            # ptts builds its thread pool once, so this must run before the model loads.
+            ptts.set_num_threads(int(threads))
+
+        tts = ptts.TTS(model=self._phonon_model_ref(model, kwargs.get("revision")),
+                       lang=kwargs.get("lang", "en"))
+        self._sample_rate = tts.sample_rate
+        return {"type": "phonon", "model": tts}
+
+    @staticmethod
+    def _phonon_model_ref(model: str, revision: Optional[str] = None) -> str:
+        """Turn a local path or Hub repo id into the reference ptts expects."""
+        if model.startswith("hf://") or os.path.exists(model):
+            return model
+        return f"hf://{model}@{revision}" if revision else f"hf://{model}"
 
     def _load_chatterbox(self, device: str, **kwargs) -> Dict[str, Any]:
         """Load Chatterbox TTS model."""
@@ -241,14 +304,18 @@ class TextToSpeechTask(TextInputMixin, BaseTask):
             pipeline_type = pipeline.get("type", "")
             if pipeline_type == "kokoro":
                 return self._run_kokoro(pipeline, text, **kwargs)
+            elif pipeline_type == "phonon":
+                return self._run_phonon(pipeline, text, **kwargs)
             elif pipeline_type == "chatterbox":
                 return self._run_chatterbox(pipeline, text, **kwargs)
             elif pipeline_type == "glmtts":
                 return self._run_glmtts(pipeline, text, **kwargs)
             elif pipeline_type == "components":
+                consume_seed(kwargs)
                 return self._run_components(pipeline, text, **kwargs)
 
         # Standard transformers pipeline
+        consume_seed(kwargs)
         result = pipeline(text, **kwargs)
 
         if isinstance(result, dict):
@@ -277,6 +344,21 @@ class TextToSpeechTask(TextInputMixin, BaseTask):
 
         audio = np.concatenate(audio_chunks)
         return {"audio": audio, "sampling_rate": 24000}
+
+    def _run_phonon(self, pipeline: Dict[str, Any], text: str, **kwargs) -> Dict[str, Any]:
+        """Run Phonon TTS inference.
+
+        Recognised kwargs: ``voice`` (a catalog voice name such as ``Hadley``),
+        ``temperature``, ``seed`` and ``cfg_coef``. Anything else is ignored.
+        """
+        tts = pipeline["model"]
+        synth_kwargs = {
+            key: kwargs[key]
+            for key in ("voice", "temperature", "seed", "cfg_coef")
+            if kwargs.get(key) is not None
+        }
+        audio = tts.synth(text, **synth_kwargs)
+        return {"audio": audio, "sampling_rate": tts.sample_rate}
 
     def _run_chatterbox(self, pipeline: Dict[str, Any], text: str, **kwargs) -> Dict[str, Any]:
         """Run Chatterbox TTS inference."""

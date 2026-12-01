@@ -4,7 +4,7 @@ Fallback handler for tasks that use standard transformers pipelines.
 """
 
 from typing import Any, Dict, Optional
-from hftool.tasks.base import BaseTask
+from hftool.tasks.base import BaseTask, consume_seed
 
 
 class TransformersGenericTask(BaseTask):
@@ -90,6 +90,7 @@ class TransformersGenericTask(BaseTask):
         Returns:
             Pipeline output (varies by task)
         """
+        consume_seed(kwargs)
         result = pipeline(input_data, **kwargs)
         return result
     

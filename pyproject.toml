@@ -92,6 +92,12 @@ with_tts_kokoro = [
     "soundfile>=0.12.0",
 ]
 
+# Phonon TTS (31M params, CPU-only ptts runtime, large voice catalog)
+with_tts_phonon = [
+    "ptts>=0.8.0,<0.9",
+    "soundfile>=0.12.0",
+]
+
 # Voiceover pipeline (script parsing + audio merging)
 # Requires system ffmpeg for audio merging and video muxing
 with_voiceover = [
@@ -168,6 +174,9 @@ with_tui = [
 dev = [
     "pytest>=7.0.0",
     "pytest-cov>=4.0.0",
+    "pytest-asyncio>=0.23.0",
+    # The TUI tests import Textual, so the test extra must install it.
+    "textual>=7.0.0",
 ]
 
 # All dependencies (for full functionality)
@@ -176,6 +185,8 @@ all = [
     "Pillow>=9.0.0",
     # Audio
     "soundfile>=0.12.0",
+    # Phonon TTS runtime (numpy-only wheel)
+    "ptts>=0.8.0,<0.9",
     # HTTP
     "requests>=2.20.0",
     # Diffusers (T2I, I2I, T2V)
@@ -233,4 +244,4 @@ include = ["hftool*"]
 version_scheme = "guess-next-dev"
 local_scheme = "no-local-version"
 # Fallback for Docker builds where there's no .git directory
-fallback_version = "0.10.2"
+fallback_version = "0.10.3"

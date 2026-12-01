@@ -8,7 +8,7 @@ kernel driver, so no system ROCm stack or host graphics-driver replacement is
 required.
 
 **Benefits:**
-- ROCm 7.1.1 isolated from system (won't affect gaming drivers)
+- ROCm 10.2 isolated from system (won't affect gaming drivers)
 - All dependencies pre-installed (no pip conflicts)
 - Works on any Linux with Docker
 
@@ -110,7 +110,7 @@ These environment variables are automatically passed through to the container:
 
 | File | Purpose |
 |------|---------|
-| `docker/Dockerfile.rocm` | AMD ROCm 7.1.1 + PyTorch 2.9.1 |
+| `docker/Dockerfile.rocm` | AMD ROCm 10.2.0 + PyTorch 2.15.0 (Ubuntu 24.04, Python 3.12) |
 | `docker/Dockerfile.cuda` | NVIDIA CUDA 12.4 |
 | `docker/Dockerfile.cpu` | CPU-only fallback |
 | `docker/docker-compose.yml` | Easy GPU passthrough |

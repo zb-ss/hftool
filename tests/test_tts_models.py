@@ -146,3 +146,144 @@ class TestTTSTaskFactory:
         from hftool.tasks.text_to_speech import TextToSpeechTask
         task = TextToSpeechTask()
         assert task._detect_model_type("facebook/mms-tts-eng") == "mms-tts"
+
+
+class TestPhononTTS:
+    """Phonon runs through the ptts runtime; these tests use a stand-in module."""
+
+    @staticmethod
+    def _fake_ptts(monkeypatch, calls):
+        import sys
+        import types
+
+        import numpy as np
+
+        class _FakeTTS:
+            sample_rate = 24000
+
+            def __init__(self, model=None, *, lang=None, **kwargs):
+                calls.append(("init", model, lang))
+
+            def synth(self, text, **kwargs):
+                calls.append(("synth", text, kwargs))
+                return np.zeros(2400, dtype=np.float32)
+
+        module = types.ModuleType("ptts")
+        module.TTS = _FakeTTS
+        module.set_num_threads = lambda n: calls.append(("threads", n))
+        monkeypatch.setitem(sys.modules, "ptts", module)
+        monkeypatch.setattr("hftool.utils.deps.check_dependency", lambda *a, **k: None)
+
+    def test_phonon_catalog_entry(self):
+        from hftool.core.models import MODEL_REGISTRY
+
+        phonon = MODEL_REGISTRY["text-to-speech"]["phonon"]
+        assert phonon.repo_id == "gradium/phonon-31m-en"
+        assert phonon.revision  # pinned so downloads are reproducible
+        assert any(dep.startswith("ptts") for dep in phonon.pip_dependencies)
+        assert phonon.inference_defaults["voice"] == "Hadley"
+        assert phonon.commercial_use is True
+
+    def test_detect_model_type_phonon(self):
+        from hftool.tasks.text_to_speech import TextToSpeechTask
+
+        task = TextToSpeechTask()
+        assert task._detect_model_type("gradium/phonon-31m-en") == "phonon"
+        assert task._detect_model_type("/models/gradium--phonon-31m-en") == "phonon"
+
+    def test_phonon_model_ref(self, tmp_path):
+        from hftool.tasks.text_to_speech import TextToSpeechTask
+
+        ref = TextToSpeechTask._phonon_model_ref
+        assert ref("gradium/phonon-31m-en", "abc123") == "hf://gradium/phonon-31m-en@abc123"
+        assert ref("gradium/phonon-31m-en") == "hf://gradium/phonon-31m-en"
+        assert ref("hf://owner/name@rev", "ignored") == "hf://owner/name@rev"
+        assert ref(str(tmp_path), "ignored") == str(tmp_path)
+
+    def test_load_sets_threads_before_model(self, monkeypatch, tmp_path):
+        from hftool.tasks.text_to_speech import TextToSpeechTask
+
+        calls = []
+        self._fake_ptts(monkeypatch, calls)
+        task = TextToSpeechTask(device="cpu")
+        pipeline = task.load_pipeline(str(tmp_path / "gradium--phonon-31m-en"), threads=1)
+
+        assert pipeline["type"] == "phonon"
+        assert calls[0] == ("threads", 1)
+        assert calls[1][0] == "init" and calls[1][2] == "en"
+
+    def test_run_passes_only_known_kwargs(self, monkeypatch):
+        from hftool.tasks.text_to_speech import TextToSpeechTask
+
+        calls = []
+        self._fake_ptts(monkeypatch, calls)
+        task = TextToSpeechTask(device="cpu")
+        pipeline = task.load_pipeline("gradium/phonon-31m-en")
+        result = task.run_inference(
+            pipeline, "Hello there.", voice="Hadley", seed=7, sample_rate=24000, speed=1.0
+        )
+
+        assert result["sampling_rate"] == 24000
+        assert len(result["audio"]) == 2400
+        assert calls[-1] == ("synth", "Hello there.", {"voice": "Hadley", "seed": 7})
+
+    def test_threads_option_reaches_model_load(self, monkeypatch, tmp_path):
+        """`-- --threads 1` arrives with the inference kwargs but must size the pool first."""
+        from hftool.tasks.text_to_speech import TextToSpeechTask
+
+        calls = []
+        self._fake_ptts(monkeypatch, calls)
+        monkeypatch.setattr("hftool.tasks.text_to_speech.save_audio", lambda *a, **k: "ok")
+        task = TextToSpeechTask(device="cpu")
+        task.execute(
+            "gradium/phonon-31m-en",
+            "Hello there.",
+            str(tmp_path / "out.wav"),
+            infer_kwargs={"voice": "Hadley"},
+            threads=1,
+            seed=3,
+        )
+
+        assert [c[0] for c in calls] == ["threads", "init", "synth"]
+        assert calls[0] == ("threads", 1)
+        assert calls[2][2] == {"voice": "Hadley", "seed": 3}
+
+
+class TestSeedIsNotForwardedToTransformers:
+    """The CLI always adds `seed`; transformers pipelines reject unused generate() args."""
+
+    def test_asr_consumes_seed(self):
+        from hftool.tasks.speech_to_text import SpeechToTextTask
+
+        seen = {}
+        task = SpeechToTextTask(device="cpu")
+        task.run_inference(lambda audio, **kw: seen.update(kw) or {"text": "ok"}, "a.wav", seed=5)
+        assert "seed" not in seen
+
+    def test_generic_consumes_seed(self):
+        from hftool.tasks.transformers_generic import create_task
+
+        seen = {}
+        task = create_task(task_name="summarization", device="cpu")
+        task.run_inference(lambda data, **kw: seen.update(kw) or "ok", "text", seed=5, max_length=9)
+        assert seen == {"max_length": 9}
+
+    def test_tts_transformers_path_consumes_seed(self):
+        from hftool.tasks.text_to_speech import TextToSpeechTask
+
+        seen = {}
+        task = TextToSpeechTask(device="cpu")
+        task.run_inference(lambda text, **kw: seen.update(kw) or {"audio": [0.0]}, "hi", seed=5)
+        assert "seed" not in seen
+
+    def test_seed_is_applied_to_torch(self):
+        import torch
+
+        from hftool.tasks.base import consume_seed
+
+        consume_seed({"seed": 11})
+        first = torch.rand(3)
+        kwargs = {"seed": 11, "other": 1}
+        consume_seed(kwargs)
+        assert torch.equal(first, torch.rand(3))
+        assert kwargs == {"other": 1}

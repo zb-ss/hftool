@@ -13,7 +13,7 @@ import glob
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional, Sequence
+from typing import Any, List, Optional, Sequence
 
 # Try to import torch, but allow the module to be imported without it
 try:
@@ -329,26 +329,51 @@ def _get_drm_card_for_gpu(gpu_index: int) -> Optional[int]:
         return None
 
     try:
-        # Get PCI bus ID from PyTorch (format: "0000:03:00.0")
-        pci_bus = torch.cuda.get_device_properties(gpu_index).pci_bus_id
-        if not pci_bus:
+        props = torch.cuda.get_device_properties(gpu_index)
+        if getattr(props, "pci_bus_id", None) in (None, ""):
             return None
 
-        # Search DRM cards for matching PCI address
+        # Search DRM cards for matching PCI address. The glob also matches connector
+        # entries such as "card2-DP-4", which are skipped.
         for card_path in glob.glob("/sys/class/drm/card[0-9]*"):
-            card_num = int(Path(card_path).name.replace("card", ""))
+            card_name = Path(card_path).name
+            if not card_name[len("card"):].isdigit():
+                continue
+            card_num = int(card_name[len("card"):])
             device_path = Path(card_path) / "device"
 
-            if device_path.is_symlink():
-                # The symlink points to the PCI device
-                real_path = device_path.resolve()
-                pci_addr = real_path.name  # e.g., "0000:03:00.0"
-                if pci_addr == pci_bus:
-                    return card_num
+            # The symlink points to the PCI device, e.g. ".../0000:03:00.0"
+            if device_path.is_symlink() and _pci_address_matches(
+                props, device_path.resolve().name
+            ):
+                return card_num
 
         return None
     except Exception:
         return None
+
+
+def _pci_address_matches(props: Any, pci_addr: str) -> bool:
+    """Match torch device properties to a sysfs PCI address such as "0000:14:00.0".
+
+    CUDA builds report ``pci_bus_id`` as that string; ROCm builds report the bus
+    number as an int (with the domain and device in separate fields).
+    """
+    reported = props.pci_bus_id
+    if isinstance(reported, str):
+        return reported.lower() == pci_addr.lower()
+    try:
+        domain, bus, device_function = pci_addr.split(":")
+        device = device_function.split(".")[0]
+        if int(bus, 16) != int(reported):
+            return False
+        reported_domain = getattr(props, "pci_domain_id", None)
+        if reported_domain is not None and int(domain, 16) != int(reported_domain):
+            return False
+        reported_device = getattr(props, "pci_device_id", None)
+        return reported_device is None or int(device, 16) == int(reported_device)
+    except (ValueError, TypeError):
+        return False
 
 
 def is_display_gpu(gpu_index: int) -> bool:
@@ -418,9 +443,12 @@ def get_all_gpus() -> List[GPUInfo]:
     physical_indices = get_visible_physical_indices(device_count)
     rocm = is_rocm()
 
+    integrated_indices = set()
     for visible_index in range(device_count):
         try:
             props = torch.cuda.get_device_properties(visible_index)
+            if getattr(props, "is_integrated", False):
+                integrated_indices.add(visible_index)
             total_vram_gb = props.total_memory / (1024 ** 3)
             try:
                 free_bytes, _ = torch.cuda.mem_get_info(visible_index)
@@ -451,7 +479,10 @@ def get_all_gpus() -> List[GPUInfo]:
         except Exception:
             continue
 
-    return gpus
+    # An iGPU reports shared system RAM as its memory, so it would win every
+    # free-VRAM comparison while being far slower. Use it only when it is alone.
+    discrete = [gpu for gpu in gpus if gpu.index not in integrated_indices]
+    return discrete or gpus
 
 
 def _selection_policy() -> tuple[float, float]:
@@ -526,6 +557,87 @@ def select_compute_gpu(
             f"{reserve:.1f} GB safety reserve; CPU offload or freeing VRAM is required."
         )
     return GPUSelection(best, adequate, required_vram_gb, reserve, reason)
+
+
+@dataclass(frozen=True)
+class GPUPlacement:
+    """How one model runs: on one GPU, sharded across GPUs, or with CPU offload."""
+
+    mode: str  # "single", "multi_gpu" or "cpu_offload"
+    selection: GPUSelection
+
+    def describe(self) -> str:
+        if self.mode == "multi_gpu":
+            return "Model does not fit on one GPU; sharding it across all visible GPUs."
+        if self.mode == "cpu_offload":
+            return f"{self.selection.format_message()} Offloading model parts to system RAM."
+        return self.selection.format_message()
+
+
+def plan_gpu_placement(
+    required_vram_gb: Optional[float] = None,
+    *,
+    gpus: Optional[Sequence[GPUInfo]] = None,
+) -> GPUPlacement:
+    """Best single GPU (non-display first), else all GPUs, else CPU offload."""
+    candidates = list(get_all_gpus() if gpus is None else gpus)
+    selection = select_compute_gpu(required_vram_gb, gpus=candidates)
+    if selection.gpu is None or selection.adequate or required_vram_gb is None:
+        return GPUPlacement("single", selection)
+
+    reserve, display_penalty = _selection_policy()
+
+    def headroom(gpu: GPUInfo) -> float:
+        free = gpu.free_vram_gb if gpu.free_vram_gb is not None else gpu.vram_gb
+        return max(0.0, free - reserve - (display_penalty if gpu.has_display else 0.0))
+
+    if len(candidates) > 1 and sum(headroom(gpu) for gpu in candidates) >= required_vram_gb:
+        return GPUPlacement("multi_gpu", selection)
+    return GPUPlacement("cpu_offload", selection)
+
+
+_TRUTHY = {"1", "true", "yes", "balanced"}
+
+
+def is_out_of_memory(error: BaseException) -> bool:
+    """True when an exception (or one it was raised from) is a GPU out-of-memory error."""
+    seen = set()
+    current: Optional[BaseException] = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        oom_type = getattr(torch, "OutOfMemoryError", None) if _TORCH_AVAILABLE else None
+        if oom_type is not None and isinstance(current, oom_type):
+            return True
+        if "out of memory" in str(current).lower():
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def escalate_placement_after_oom(error: BaseException) -> Optional[str]:
+    """Move to the next placement after an out-of-memory error, if auto placement is on.
+
+    Order: one GPU, then the model sharded across every visible GPU, then model CPU
+    offload, then sequential CPU offload. Returns a message describing the retry, or
+    None when there is nothing left to try (or placement is not automatic).
+    """
+    if os.environ.get("HFTOOL_AUTO_PLACEMENT") != "1" or not is_out_of_memory(error):
+        return None
+    multi_gpu = os.environ.get("HFTOOL_MULTI_GPU", "").lower() in _TRUTHY
+    cpu_offload = os.environ.get("HFTOOL_CPU_OFFLOAD", "").lower()
+    gpu_count = torch.cuda.device_count() if _TORCH_AVAILABLE and torch.cuda.is_available() else 0
+
+    if not multi_gpu and not cpu_offload and gpu_count > 1:
+        os.environ["HFTOOL_MULTI_GPU"] = "1"
+        return f"Out of VRAM on one GPU; retrying with the model sharded across {gpu_count} GPUs."
+    if cpu_offload not in {"1", "2", "true", "yes"}:
+        os.environ.pop("HFTOOL_MULTI_GPU", None)
+        os.environ["HFTOOL_CPU_OFFLOAD"] = "1"
+        return "Out of VRAM; retrying with model parts offloaded to system RAM."
+    if cpu_offload != "2":
+        os.environ["HFTOOL_CPU_OFFLOAD"] = "2"
+        return "Still out of VRAM; retrying with sequential CPU offload (slowest, least VRAM)."
+    return None
 
 
 def get_compute_gpu(required_vram_gb: Optional[float] = None) -> int:

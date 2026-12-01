@@ -6,6 +6,12 @@
 # Quick TTS with Kokoro (default — fast, lightweight, CPU-capable)
 hftool -t tts -i "Hello, this is a test of the text to speech system." -o hello.wav
 
+# Model options such as the voice go after a trailing "--"
+hftool -t tts -m kokoro -i "A different voice." -o voice.wav -- --voice am_michael
+
+# Phonon (small, fast on CPU, large voice catalog)
+hftool -t tts -m phonon -i "Welcome to the product tour." -o tour.wav -- --voice Hadley
+
 # Chatterbox TTS (higher quality, voice cloning, emotion control)
 hftool -t tts -m chatterbox -i "Welcome to hftool." -o welcome.wav
 
@@ -25,10 +31,29 @@ hftool -t tts -i "This will be saved as MP3." -o output.mp3
 | Model | Size | Speed | Voice Cloning | License | Best For |
 |-------|------|-------|---------------|---------|----------|
 | `kokoro` (default) | 0.3 GB | Very fast, runs on CPU | No | Apache 2.0 | Quick TTS, lightweight |
+| `phonon` | 0.1 GB | About 1 s per sentence on CPU | No | Apache 2.0 | Narration with a consistent catalog voice |
 | `chatterbox` | 2 GB | Fast on GPU | Yes (zero-shot) | MIT | Professional voiceovers, cloning |
 | `bark-small` | 1.5 GB | Moderate | No | — | Sound effects, multi-language |
 | `bark` | 5 GB | Slower | No | — | Full Bark quality |
 | `mms-tts-eng` | 0.3 GB | Fast | No | — | Ultra-lightweight English |
+
+#### Phonon voices and repeatable output
+
+Phonon reads voices from the `gradium/phonon-voices` catalog (downloaded on first use).
+The default is `Hadley`; calm narration voices include `Hadley`, `Everly` and `Preston`.
+
+```bash
+# A fixed seed with one CPU thread repeats a line exactly on every run
+# (files may differ by one 16-bit rounding step, about -115 dB, which is inaudible)
+hftool -t tts -m phonon -i "Line one of the script." -o line1.wav \
+       -- --voice Preston --seed 1895 --threads 1
+
+# The voiceover pipeline takes the same voice names
+hftool voiceover --script narration.srt --output voiceover.wav --tts-model phonon --voice Everly
+```
+
+Write product names the way they should sound when the model mispronounces them
+(for example `pip x` instead of `pipx`).
 
 #### Voice Cloning with Chatterbox
 

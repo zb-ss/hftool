@@ -17,8 +17,8 @@
 
 ### AMD ROCm (Primary Target)
 
-hftool's recommended AMD runtime is the Docker image with ROCm 7.1.1 and
-PyTorch 2.9.1. It uses the host's existing `amdgpu` kernel driver and does not
+hftool's recommended AMD runtime is the Docker image with ROCm 10.2.0 and
+PyTorch 2.15.0. It uses the host's existing `amdgpu` kernel driver and does not
 install or replace host ROCm userspace or gaming drivers.
 
 | Task | Model | VRAM Required | Notes |
@@ -50,11 +50,11 @@ If you have [Ollama](https://ollama.com) installed, you can use its bundled ROCm
 ```bash
 # If using pipx:
 pipx runpip hftool uninstall torch torchvision torchaudio -y
-pipx runpip hftool install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/rocm6.2
+pipx runpip hftool install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/rocm10.0
 
 # If using pip:
 pip uninstall torch torchvision torchaudio -y
-pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/rocm6.2
+pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/rocm10.0
 ```
 
 **Step 2:** Add ROCm configuration to your `.env` file (`~/.hftool/.env` or project directory):

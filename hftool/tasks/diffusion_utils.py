@@ -174,13 +174,20 @@ def load_catalog_pipeline(
     pipeline = pipeline_class.from_pretrained(model, **options)
     _apply_adapter(pipeline, adapter_path, adapter_weight_name, adapter_scale)
 
-    for optimization in ("enable_vae_slicing", "enable_vae_tiling"):
-        method = getattr(pipeline, optimization, None)
+    # Decode in slices and tiles so large images do not spike VRAM at the VAE step.
+    # Recent pipelines (e.g. Z-Image) only expose these on the VAE itself; the
+    # pipeline-level methods are the older, deprecated spelling.
+    vae = getattr(pipeline, "vae", None)
+    for vae_method, pipeline_method in (
+        ("enable_slicing", "enable_vae_slicing"),
+        ("enable_tiling", "enable_vae_tiling"),
+    ):
+        method = getattr(vae, vae_method, None) or getattr(pipeline, pipeline_method, None)
         if method is not None:
             try:
                 method()
             except Exception as error:
-                click.echo(f"Note: {optimization} unavailable ({error})", err=True)
+                click.echo(f"Note: VAE {vae_method} unavailable ({error})", err=True)
 
     has_device_map = bool(getattr(pipeline, "hf_device_map", None))
     cpu_offload = os.environ.get("HFTOOL_CPU_OFFLOAD", "").strip().lower()

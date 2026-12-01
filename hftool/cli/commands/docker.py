@@ -22,7 +22,7 @@ def docker_command(ctx: click.Context):
     """Manage Docker-based execution for isolated GPU environments.
 
     Docker mode provides:
-    - Pre-configured ROCm 7.1.1 or CUDA environment
+    - Pre-configured ROCm 10.2 or CUDA environment
     - All dependencies pre-installed (no pip conflicts)
     - Isolated from system libraries (safe for gaming systems)
 
@@ -127,7 +127,7 @@ def docker_setup(mode: Optional[str]):
 
     console.print("  [1] [green]Docker (Recommended)[/green]")
     console.print("      - All dependencies pre-configured")
-    console.print("      - ROCm 7.1.1 isolated from system")
+    console.print("      - ROCm 10.2 isolated from system")
     console.print("      - Won't affect gaming/other apps")
     console.print(f"      - Image size: ~15GB for {hw.platform.value}")
     console.print("")
@@ -179,7 +179,7 @@ def _show_native_install_instructions(hw):
         console.print("For AMD ROCm:")
         console.print("  pip install hftool[all]")
         console.print("  pip uninstall torch torchvision torchaudio -y")
-        console.print("  pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/rocm6.2")
+        console.print("  pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/rocm10.0")
         console.print("\nNote: System ROCm 7.1+ requires building PyTorch from source or using Docker.")
 
     elif hw.platform == GPUPlatform.CUDA:
@@ -263,7 +263,7 @@ def docker_run(ctx: click.Context, gpu: Optional[str], hftool_args: tuple):
     import platform
     from hftool.utils.docker import (
         detect_hardware, run_in_docker, GPUPlatform,
-        parse_gpu_arg, interactive_gpu_select, list_amd_gpus
+        parse_gpu_arg, interactive_gpu_select, list_amd_gpus, plan_amd_gpus
     )
 
     hw = detect_hardware()
@@ -285,9 +285,13 @@ def docker_run(ctx: click.Context, gpu: Optional[str], hftool_args: tuple):
 
     required_vram_gb = get_required_vram_from_args(args)
 
-    # Parse GPU selection
+    # Parse GPU selection. An explicit list of several GPUs means "shard across them".
     gpu_indices = None
-    if gpu:
+    use_auto_plan = False
+    multi_gpu = bool(gpu) and (gpu.strip().lower() == "all" or "," in gpu)
+    if gpu and gpu.strip().lower() == "auto" and hw.platform == GPUPlatform.ROCM:
+        use_auto_plan = True
+    elif gpu:
         # Explicit GPU specified via --gpu (or HFTOOL_GPU env var)
         gpu_indices = parse_gpu_arg(gpu, hw.platform, required_vram_gb)
     elif hw.platform == GPUPlatform.ROCM:
@@ -303,8 +307,21 @@ def docker_run(ctx: click.Context, gpu: Optional[str], hftool_args: tuple):
             gpu_indices = [gpus[0].index]
         elif len(gpus) > 1:
             # Headless/CI with multiple GPUs and no selection: never block on a
-            # prompt — auto-pick the best non-display GPU instead.
-            gpu_indices = parse_gpu_arg("auto", hw.platform, required_vram_gb)
+            # prompt — place the model automatically instead.
+            use_auto_plan = True
+
+    cpu_offload = False
+    auto_placement = False
+    if use_auto_plan:
+        # Secondary (non-display) GPU first; shard across GPUs if the model does not
+        # fit on one; offload to system RAM if it does not fit on all of them.
+        plan = plan_amd_gpus(list_amd_gpus(), required_vram_gb)
+        if plan is not None:
+            gpu_indices = plan.indices
+            multi_gpu = multi_gpu or plan.multi_gpu
+            cpu_offload = plan.cpu_offload
+            auto_placement = True
+            click.echo(f"GPU placement: {plan.reason}", err=True)
 
     # Check for --no-open flag
     no_open = "--no-open" in args
@@ -314,7 +331,9 @@ def docker_run(ctx: click.Context, gpu: Optional[str], hftool_args: tuple):
         list(args),
         hw,
         gpu_indices=gpu_indices,
-        multi_gpu=gpu == "all",
+        multi_gpu=multi_gpu,
+        cpu_offload=cpu_offload,
+        auto_placement=auto_placement,
     )
 
     # Handle output file (auto-open, fix permissions)

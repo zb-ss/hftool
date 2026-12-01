@@ -169,6 +169,8 @@ def _gpu_reexec_if_needed():
         os.environ.get("HSA_OVERRIDE_GFX_VERSION")
     )
 
+    cpu_offload = False
+    multi_gpu = gpu_value == "all" or "," in gpu_value
     if gpu_value == "auto":
         if not is_rocm:
             return
@@ -176,16 +178,16 @@ def _gpu_reexec_if_needed():
             from hftool.utils.docker import (
                 get_required_vram_from_args,
                 list_amd_gpus,
-                select_amd_gpu,
+                plan_amd_gpus,
             )
 
-            selected = select_amd_gpu(
-                list_amd_gpus(),
-                required_vram_gb=get_required_vram_from_args(args),
-            )
-            if selected is None:
+            # Non-display GPU first, then shard across GPUs, then offload to RAM.
+            plan = plan_amd_gpus(list_amd_gpus(), get_required_vram_from_args(args))
+            if plan is None:
                 return
-            gpu_indices = [selected.index]
+            gpu_indices = plan.indices
+            cpu_offload = plan.cpu_offload
+            multi_gpu = plan.multi_gpu
         except Exception:
             return
     else:
@@ -197,18 +199,26 @@ def _gpu_reexec_if_needed():
     if any(index < 0 for index in gpu_indices):
         return
 
+    # gpu_indices is in preference order. ROCr filters by physical index; HIP then
+    # lists the survivors in preference order, so the preferred GPU is cuda:0.
+    by_pci = sorted(gpu_indices)
     physical_devices = ",".join(str(index) for index in gpu_indices)
-    renumbered_devices = ",".join(str(index) for index in range(len(gpu_indices)))
     if is_rocm:
-        os.environ["ROCR_VISIBLE_DEVICES"] = physical_devices
-        os.environ["HIP_VISIBLE_DEVICES"] = renumbered_devices
+        os.environ["ROCR_VISIBLE_DEVICES"] = ",".join(str(index) for index in by_pci)
+        os.environ["HIP_VISIBLE_DEVICES"] = ",".join(
+            str(by_pci.index(index)) for index in gpu_indices
+        )
     else:
         os.environ["CUDA_VISIBLE_DEVICES"] = physical_devices
     os.environ["HFTOOL_PHYSICAL_GPU_INDICES"] = physical_devices
 
-    # Set multi-GPU flag if multiple GPUs selected
-    if len(gpu_indices) > 1:
+    # Shard only when asked for several GPUs, or when auto placement needs it.
+    if multi_gpu:
         os.environ["HFTOOL_MULTI_GPU"] = "1"
+    if cpu_offload:
+        os.environ.setdefault("HFTOOL_CPU_OFFLOAD", "1")
+    if gpu_value == "auto":
+        os.environ["HFTOOL_AUTO_PLACEMENT"] = "1"
 
     os.environ["_HFTOOL_GPU_REEXEC"] = "1"
     os.execv(sys.executable, [sys.executable, "-m", "hftool"] + sys.argv[1:])

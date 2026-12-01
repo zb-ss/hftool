@@ -79,11 +79,12 @@ def _run_docker_tui(gpu: str | None):
 
     # Parse GPU selection
     gpu_indices = None
-    if gpu:
+    auto_gpu = not gpu or gpu.strip().lower() == "auto"
+    if not auto_gpu:
         gpu_indices = parse_gpu_arg(gpu, hw.platform)
-    # With no explicit --gpu, expose all cards to the TUI. Each task then uses
-    # live free VRAM and its catalog minimum to choose one physical GPU. This
-    # does not enable multi-GPU execution; that still requires --gpu all.
+    # With no explicit --gpu, expose every discrete card to the TUI. Each task then
+    # uses live free VRAM and its catalog minimum to choose one GPU (the non-display
+    # card first), and shards or offloads to system RAM only when the model needs it.
 
     # Launch TUI inside Docker — pass "tui --native" so the container
     # doesn't try to nest another Docker layer
@@ -93,6 +94,7 @@ def _run_docker_tui(gpu: str | None):
         hw,
         gpu_indices=gpu_indices,
         tty=True,
-        multi_gpu=gpu == "all",
+        multi_gpu=bool(gpu) and (gpu.strip().lower() == "all" or "," in gpu),
+        auto_placement=auto_gpu,
     )
     raise SystemExit(exit_code)

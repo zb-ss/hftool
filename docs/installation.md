@@ -31,7 +31,7 @@ Detected hardware:
 Select PyTorch version to install:
 
   [1] NVIDIA GPU (CUDA)
-  [2] AMD GPU (ROCm 6.2) (recommended)
+  [2] AMD GPU (ROCm 10.0) (recommended)
   [3] Apple Silicon (MPS)
   [4] CPU only
   [5] Skip (install manually later)
@@ -128,7 +128,7 @@ pipx install hftool[all]
 ```bash
 # AMD ROCm - uninstall CUDA version and install ROCm version:
 pipx runpip hftool uninstall torch torchvision torchaudio -y
-pipx runpip hftool install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/rocm6.2
+pipx runpip hftool install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/rocm10.0
 ```
 
 For other platforms:
@@ -148,7 +148,7 @@ See the full [Docker Guide](docker.md) for complete Docker installation and usag
 Docker provides the easiest way to use hftool with full GPU support, especially for AMD users who want to keep their system clean for gaming.
 
 **Benefits:**
-- ROCm 7.1.1 isolated from system (won't affect gaming drivers)
+- ROCm 10.2 isolated from system (won't affect gaming drivers)
 - All dependencies pre-installed (no pip conflicts)
 - Works on any Linux with Docker
 

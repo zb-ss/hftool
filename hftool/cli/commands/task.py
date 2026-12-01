@@ -454,6 +454,19 @@ def run_task_command(
                     "Free VRAM, choose another GPU, use --gpu all, or set "
                     "HFTOOL_CPU_OFFLOAD=1."
                 )
+            if (
+                gpu in (None, "auto")
+                and device != "cpu"
+                and not multi_gpu
+                and os.environ.get("HFTOOL_MULTI_GPU", "").lower() not in {"1", "true", "yes", "balanced"}
+                and cpu_offload not in {"1", "2", "true", "yes"}
+            ):
+                # Non-display GPU first, then all GPUs, then CPU offload.
+                from hftool.core.executor import apply_auto_placement
+
+                device, _ = apply_auto_placement(model_info, device, extra_kwargs)
+                if verbose:
+                    click.echo(f"GPU placement: {preview.gpu_message}")
         elif dry_run:
             custom_preview = {
                 "task": resolved_task,

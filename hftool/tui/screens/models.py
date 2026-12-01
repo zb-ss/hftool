@@ -142,6 +142,9 @@ class ModelBrowserScreen(Screen):
                 repo_id=info.repo_id,
                 size_gb=info.size_gb,
                 pip_dependencies=info.pip_dependencies if info.pip_dependencies else None,
+                # Same pin and filters as `hftool download`, so the model is marked complete.
+                revision=info.revision,
+                ignore_patterns=info.ignore_patterns,
             )
             if info.adapter:
                 download_model_file_with_progress(

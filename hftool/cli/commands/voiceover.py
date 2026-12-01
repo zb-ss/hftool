@@ -12,10 +12,16 @@ import click
 @click.option("--revoice", "mode_revoice", is_flag=True, help="Re-voice existing narration (Entry Point B)")
 @click.option("--video", "-v", default=None, help="Path to input video")
 @click.option("--output", "-o", required=True, help="Output file path (.mp4 with --video, .wav without)")
-@click.option("--tts-model", default="kokoro", help="TTS model: kokoro (default), chatterbox")
+@click.option("--tts-model", default="kokoro", help="TTS model: kokoro (default), phonon, chatterbox")
+@click.option("--voice", default=None,
+              help="Voice name for the TTS model (default: the model's catalog voice, e.g. af_heart for "
+                   "kokoro, Hadley for phonon)")
 @click.option("--keep-audio", is_flag=True, help="Duck original video audio instead of stripping")
 @click.option("--normalize-script", is_flag=True,
               help="Strip caption markup (leading 'N. ', bullets, markdown, spaced em/en dashes) before TTS")
+@click.option("--fit-narration", is_flag=True,
+              help="Use actual synth durations to prevent segment overlap and extend the video tail "
+                   "(hold last frame) so the final segment isn't cut off")
 @click.option("--segments-dir", default=None, help="Directory to store/find segment WAV files")
 @click.option("--voice-ref", default=None, help="Reference audio for voice cloning (Chatterbox only)")
 @click.option("--exaggeration", type=float, default=0.4, help="Emotion control for Chatterbox (default: 0.4)")
@@ -37,8 +43,10 @@ def voiceover_command(
     video: Optional[str],
     output: str,
     tts_model: str,
+    voice: Optional[str],
     keep_audio: bool,
     normalize_script: bool,
+    fit_narration: bool,
     segments_dir: Optional[str],
     voice_ref: Optional[str],
     exaggeration: float,
@@ -114,6 +122,7 @@ def voiceover_command(
         device=device,
         dtype=dtype,
         tts_model=tts_model,
+        voice=voice,
         voice_ref=voice_ref,
         exaggeration=exaggeration,
         segments_dir=segments_dir,
@@ -131,12 +140,14 @@ def voiceover_command(
                 video_path=video,
                 output_path=output,
                 keep_audio=keep_audio,
+                fit_narration=fit_narration,
             )
         elif mode_revoice:
             task.run_revoice(
                 video_path=video,
                 output_path=output,
                 keep_audio=keep_audio,
+                fit_narration=fit_narration,
             )
         else:
             task.run(
@@ -145,6 +156,7 @@ def voiceover_command(
                 video_path=video,
                 keep_audio=keep_audio,
                 normalize_script=normalize_script,
+                fit_narration=fit_narration,
             )
     except Exception as e:
         click.echo(click.style(f"Error: {e}", fg="red"), err=True)

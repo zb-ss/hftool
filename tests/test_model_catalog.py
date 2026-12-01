@@ -94,7 +94,11 @@ def test_runtime_gpu_policy_is_catalog_driven():
     from hftool.core.models import get_catalog_runtime_config
 
     policy = get_catalog_runtime_config("gpu_selection")
-    assert policy == {"safety_reserve_gb": 2.0, "display_penalty_gb": 4.0}
+    assert policy == {
+        "safety_reserve_gb": 2.0,
+        "display_penalty_gb": 4.0,
+        "integrated_max_vram_gb": 2.0,
+    }
 
 
 def test_curated_profiles_pin_base_and_adapter_revisions():

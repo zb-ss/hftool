@@ -141,7 +141,7 @@ class TestVoiceoverRunAutoSequencing:
         def fake_load_tts():
             call_order.append("load_tts")
 
-        def fake_generate_and_merge(sc, out, vid=None, keep=False):
+        def fake_generate_and_merge(sc, out, vid=None, keep=False, fit_narration=False):
             call_order.append("generate_and_merge")
             return out
 

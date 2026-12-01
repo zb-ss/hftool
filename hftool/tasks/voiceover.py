@@ -28,12 +28,16 @@ class VoiceoverTask:
     - run_revoice() → Entry Point B (video → ASR → script → TTS → merge)
     """
 
+    # Fit-mode tuning (used when fit_narration=True).
+    FIT_GAP_MS = 150          # minimum silent gap inserted between segments
+    FIT_TAIL_MARGIN_MS = 300  # extra video tail beyond narration end
+
     def __init__(
         self,
         device: str = "auto",
         dtype: Optional[str] = None,
         tts_model: str = "kokoro",
-        voice: str = "af_heart",
+        voice: Optional[str] = None,
         voice_ref: Optional[str] = None,
         exaggeration: float = 0.4,
         segments_dir: Optional[str] = None,
@@ -116,7 +120,7 @@ class VoiceoverTask:
         model_info = tts_models.get(self.tts_model)
         if model_info:
             self._log(f"  Ensuring TTS model: {model_info.name} ({model_info.size_str})...")
-            ensure_model_available(
+            model_path = ensure_model_available(
                 repo_id=model_id,
                 size_gb=model_info.size_gb,
                 task_name="text-to-speech",
@@ -124,7 +128,15 @@ class VoiceoverTask:
                 auto_download=True,
                 pip_dependencies=model_info.pip_dependencies,
                 gated=model_info.gated,
+                revision=model_info.revision,
+                ignore_patterns=model_info.ignore_patterns,
             )
+            # Load the pinned local snapshot, as `hftool run` does.
+            model_id = str(model_path)
+            # A voice the user did not choose comes from the model's catalog defaults,
+            # so each TTS model gets a voice it actually has.
+            if not self.voice:
+                self.voice = model_info.inference_defaults.get("voice")
 
         load_kwargs = {}
         if self.voice_ref:
@@ -312,6 +324,7 @@ class VoiceoverTask:
         output_path: str,
         video_path: Optional[str] = None,
         keep_audio: bool = False,
+        fit_narration: bool = False,
     ) -> str:
         """Run TTS generation, audio merge, and video merge from a ScriptData.
 
@@ -322,6 +335,9 @@ class VoiceoverTask:
             output_path: Path for final output
             video_path: Optional video to merge with
             keep_audio: If True, duck original audio instead of stripping
+            fit_narration: If True, reflow segment starts using actual synth
+                durations so speech never overlaps, and extend the video tail
+                (hold last frame) so the final segment is not cut off.
 
         Returns:
             Path to the output file
@@ -339,22 +355,40 @@ class VoiceoverTask:
         seg_dir = self._get_segments_dir(output_path)
         os.makedirs(seg_dir, exist_ok=True)
 
-        segment_audios: List[SegmentAudio] = []
+        seg_paths: List[str] = []
         total = len(script.segments)
         t_start = time.time()
 
         for i, seg in enumerate(script.segments):
             seg_path = os.path.join(seg_dir, f"seg_{seg.id:03d}.wav")
             self._generate_segment(seg, seg_path, i + 1, total)
-
-            segment_audios.append(SegmentAudio(
-                path=seg_path,
-                start_ms=seg.start_ms,
-                segment_id=seg.id,
-            ))
+            seg_paths.append(seg_path)
 
         gen_time = time.time() - t_start
         self._log(f"  TTS generation completed in {gen_time:.1f}s")
+
+        # Determine segment start times. In fit mode, reflow using the actual
+        # synthesized durations so longer-than-window clips push later segments
+        # back instead of overlapping them.
+        starts_ms = [seg.start_ms for seg in script.segments]
+        narration_end_ms: Optional[int] = None
+        if fit_narration:
+            from hftool.io.audio_mixer import fit_segment_placement, get_media_duration_ms
+
+            durations_ms = [get_media_duration_ms(p) for p in seg_paths]
+            fitted = fit_segment_placement(starts_ms, durations_ms, gap_ms=self.FIT_GAP_MS)
+            shifted = sum(1 for a, b in zip(starts_ms, fitted) if a != b)
+            if shifted:
+                self._log(f"  Fit mode: shifted {shifted} segment(s) to avoid overlap")
+            starts_ms = fitted
+            narration_end_ms = max(
+                (s + d for s, d in zip(starts_ms, durations_ms)), default=0
+            )
+
+        segment_audios: List[SegmentAudio] = [
+            SegmentAudio(path=p, start_ms=starts_ms[i], segment_id=seg.id)
+            for i, (seg, p) in enumerate(zip(script.segments, seg_paths))
+        ]
 
         # Merge audio segments
         self._log("[bold]Merging audio segments...[/bold]")
@@ -365,7 +399,24 @@ class VoiceoverTask:
         # Merge with video or copy audio output
         if video_path:
             self._log("[bold]Merging with video...[/bold]")
-            merge_with_video(video_path, merged_audio_path, output_path, keep_original=keep_audio)
+            # In fit mode, extend the video tail if narration overruns it so the
+            # last segment is not clipped.
+            tail_pad_ms = 0
+            if fit_narration and narration_end_ms is not None:
+                from hftool.io.scene_detector import get_video_duration_ms
+
+                video_dur_ms = get_video_duration_ms(video_path)
+                overrun = narration_end_ms - video_dur_ms
+                if overrun > 0:
+                    tail_pad_ms = overrun + self.FIT_TAIL_MARGIN_MS
+                    self._log(
+                        f"  Fit mode: extending video tail by {tail_pad_ms / 1000:.1f}s "
+                        "(holding last frame)"
+                    )
+            merge_with_video(
+                video_path, merged_audio_path, output_path,
+                keep_original=keep_audio, tail_pad_ms=tail_pad_ms,
+            )
         else:
             import shutil
             shutil.copy2(merged_audio_path, output_path)
@@ -383,6 +434,7 @@ class VoiceoverTask:
         video_path: Optional[str] = None,
         keep_audio: bool = False,
         normalize_script: bool = False,
+        fit_narration: bool = False,
     ) -> str:
         """Entry Point C: Run voiceover from a manual script file.
 
@@ -393,6 +445,8 @@ class VoiceoverTask:
             keep_audio: If True, duck original video audio instead of stripping
             normalize_script: If True, strip caption markup (leading "N. ",
                 bullets, markdown, spaced em/en dashes) before TTS.
+            fit_narration: If True, prevent overlap/tail cutoff using actual
+                synth durations.
 
         Returns:
             Path to the output file
@@ -401,13 +455,16 @@ class VoiceoverTask:
         script = parse_script(script_path, normalize=normalize_script)
         self._log(f"  Loaded {len(script.segments)} segments ({script.total_duration_s:.0f}s total)")
 
-        return self._generate_and_merge(script, output_path, video_path, keep_audio)
+        return self._generate_and_merge(
+            script, output_path, video_path, keep_audio, fit_narration=fit_narration
+        )
 
     def run_auto(
         self,
         video_path: str,
         output_path: str,
         keep_audio: bool = False,
+        fit_narration: bool = False,
     ) -> str:
         """Entry Point A: Auto-generate voiceover from video.
 
@@ -496,13 +553,16 @@ class VoiceoverTask:
 
         # Step 7: TTS + merge (shared with other entry points)
         self._log("[bold]Step 7:[/bold] Generating voiceover...")
-        return self._generate_and_merge(script, output_path, video_path, keep_audio)
+        return self._generate_and_merge(
+            script, output_path, video_path, keep_audio, fit_narration=fit_narration
+        )
 
     def run_revoice(
         self,
         video_path: str,
         output_path: str,
         keep_audio: bool = False,
+        fit_narration: bool = False,
     ) -> str:
         """Entry Point B: Re-voice existing narration.
 
@@ -559,7 +619,9 @@ class VoiceoverTask:
 
         # Step 4-6: TTS + merge
         self._log("[bold]Step 4:[/bold] Generating voiceover...")
-        return self._generate_and_merge(script, output_path, video_path, keep_audio)
+        return self._generate_and_merge(
+            script, output_path, video_path, keep_audio, fit_narration=fit_narration
+        )
 
     def cleanup(self) -> None:
         """Clean up all loaded model resources."""

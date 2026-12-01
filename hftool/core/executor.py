@@ -164,11 +164,26 @@ def preview_task(request: TaskRequest) -> TaskPreview:
         request.model,
     )
     multi_gpu = _is_multi_gpu_enabled(request.gpu)
-    selection = (
-        None
-        if request.device == "cpu" or multi_gpu
-        else _select_gpu_for_model(model_info, request.gpu)
-    )
+    placement = None
+    selection = None
+    if request.device != "cpu" and not multi_gpu:
+        if request.gpu in (None, "auto"):
+            from hftool.core.device import plan_gpu_placement
+
+            placement = plan_gpu_placement(model_info.min_vram_gb)
+            selection = placement.selection if placement.selection.gpu is not None else None
+        else:
+            selection = _select_gpu_for_model(model_info, request.gpu)
+    if placement is not None and selection is not None:
+        gpu_message = placement.describe()
+        # Sharding or CPU offload is a workable plan, not a reason to refuse the run.
+        gpu_adequate = placement.mode != "single" or selection.adequate
+    elif selection is not None:
+        gpu_message = selection.format_message()
+        gpu_adequate = selection.adequate
+    else:
+        gpu_message = "Multi-GPU explicitly requested." if multi_gpu else "No GPU visible."
+        gpu_adequate = None
     adapter_size = model_info.adapter.size_gb if model_info.adapter else 0.0
     return TaskPreview(
         task_name=resolved_task,
@@ -191,12 +206,8 @@ def preview_task(request: TaskRequest) -> TaskPreview:
         gated=model_info.gated,
         dependencies=list(model_info.pip_dependencies),
         inference_defaults=dict(model_info.inference_defaults),
-        gpu_message=(
-            selection.format_message()
-            if selection is not None
-            else "Multi-GPU explicitly requested." if multi_gpu else "No GPU visible."
-        ),
-        gpu_adequate=selection.adequate if selection is not None else None,
+        gpu_message=gpu_message,
+        gpu_adequate=gpu_adequate,
     )
 
 
@@ -233,9 +244,12 @@ def execute_task(request: TaskRequest) -> TaskResult:
     """
     start_time = time.time()
     previous_multi_gpu = os.environ.get("HFTOOL_MULTI_GPU")
+    previous_cpu_offload = os.environ.get("HFTOOL_CPU_OFFLOAD")
+    previous_auto_placement = os.environ.get("HFTOOL_AUTO_PLACEMENT")
     has_multi_gpu_override = request.gpu == "all" or bool(
         request.gpu and "," in request.gpu
     )
+    placement_mode = None
 
     try:
         from hftool.core.registry import get_task_config, TASK_ALIASES
@@ -330,6 +344,15 @@ def execute_task(request: TaskRequest) -> TaskResult:
         # Multi-GPU remains an explicit request and is evaluated by Accelerate.
         if has_multi_gpu_override:
             os.environ["HFTOOL_MULTI_GPU"] = "1"
+        elif (
+            model_info
+            and device != "cpu"
+            and request.gpu in (None, "auto")
+            and not _is_multi_gpu_enabled(request.gpu)
+            and os.environ.get("HFTOOL_CPU_OFFLOAD", "").lower() not in {"1", "2", "true", "yes"}
+        ):
+            # Automatic placement: non-display GPU first, then every GPU, then CPU offload.
+            device, placement_mode = apply_auto_placement(model_info, device, extra_kwargs)
         elif model_info and device != "cpu" and not _is_multi_gpu_enabled(request.gpu):
             selection = _select_gpu_for_model(model_info, request.gpu)
             if selection is not None:
@@ -472,11 +495,49 @@ def execute_task(request: TaskRequest) -> TaskResult:
             seed=request.seed,
         )
     finally:
-        if has_multi_gpu_override:
-            if previous_multi_gpu is None:
-                os.environ.pop("HFTOOL_MULTI_GPU", None)
-            else:
-                os.environ["HFTOOL_MULTI_GPU"] = previous_multi_gpu
+        # Placement (and any out-of-memory fallback) only applies to this run.
+        if has_multi_gpu_override or placement_mode is not None:
+            _restore_env("HFTOOL_MULTI_GPU", previous_multi_gpu)
+        if placement_mode is not None:
+            _restore_env("HFTOOL_CPU_OFFLOAD", previous_cpu_offload)
+            _restore_env("HFTOOL_AUTO_PLACEMENT", previous_auto_placement)
+
+
+def _restore_env(name: str, previous: Optional[str]) -> None:
+    """Put an environment variable back to its value before this run."""
+    if previous is None:
+        os.environ.pop(name, None)
+    else:
+        os.environ[name] = previous
+
+
+def apply_auto_placement(model_info, device: str, extra_kwargs: Dict[str, Any]):
+    """Place one model automatically and return (device, placement mode).
+
+    The chosen GPU also becomes torch's current device, so handlers that ask for a
+    bare "cuda" device (rather than the index passed to them) land on it too.
+    """
+    from hftool.core.device import plan_gpu_placement
+
+    placement = plan_gpu_placement(model_info.min_vram_gb)
+    selection = placement.selection
+    if selection.gpu is None:
+        return device, None
+    os.environ["HFTOOL_AUTO_PLACEMENT"] = "1"
+    if placement.mode == "multi_gpu":
+        os.environ["HFTOOL_MULTI_GPU"] = "1"
+        return device, placement.mode
+    if placement.mode == "cpu_offload":
+        os.environ["HFTOOL_CPU_OFFLOAD"] = "1"
+
+    extra_kwargs["_gpu_indices"] = [selection.gpu.index]
+    import torch
+
+    if torch.cuda.is_available():
+        torch.cuda.set_device(selection.gpu.index)
+    if device in ("auto", "cuda"):
+        device = f"cuda:{selection.gpu.index}"
+    return device, placement.mode
 
 
 def _create_task_handler(task_name: str, task_config, device: str, dtype: Optional[str]):

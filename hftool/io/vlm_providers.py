@@ -579,7 +579,8 @@ class GoogleVLMProvider(VLMProvider):
                 contents=contents,
                 config=self._gen_config(),
             )
-        except Exception:
+        except Exception as first_exc:
+            primary_exc = first_exc
             # If thinking config might be the issue, retry without it
             if not self._disable_thinking_config:
                 self._disable_thinking_config = True

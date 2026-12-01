@@ -52,7 +52,7 @@ pip install hftool[all]
 
 # Replace CUDA PyTorch with ROCm version
 pip uninstall torch torchvision torchaudio -y
-pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/rocm6.2
+pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/rocm10.0
 ```
 
 ### Supported AMD GPUs
