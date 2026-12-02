@@ -4,7 +4,7 @@ Supports Whisper and other ASR models via transformers.
 """
 
 from typing import Any, Dict, Optional
-from hftool.tasks.base import BaseTask, AudioInputMixin
+from hftool.tasks.base import BaseTask, AudioInputMixin, consume_seed
 from hftool.io.output_handler import save_text
 
 
@@ -117,6 +117,7 @@ class SpeechToTextTask(AudioInputMixin, BaseTask):
         Returns:
             Dict with 'text' key and optionally 'chunks' with timestamps
         """
+        consume_seed(kwargs)
         # Get model-specific defaults and merge with kwargs
         defaults = self.get_default_kwargs()
         inference_kwargs = {**defaults, **kwargs}

@@ -170,7 +170,7 @@ def check_pytorch() -> CheckResult:
                 "Run: hftool setup",
                 "Or install manually:",
                 "  NVIDIA: pip install torch torchvision torchaudio",
-                "  AMD ROCm: pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/rocm6.2",
+                "  AMD ROCm: pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/rocm10.0",
                 "  CPU: pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu",
             ]
         )
