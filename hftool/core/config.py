@@ -8,6 +8,7 @@ Supports TOML config files with priority chain:
 5. Built-in defaults (lowest priority)
 """
 
+import copy
 import os
 import re
 from pathlib import Path
@@ -23,6 +24,110 @@ except ImportError:
         tomllib = None  # type: ignore
 
 
+_SAFE_NAME = re.compile(r'^[A-Za-z0-9_-]+$')
+
+
+def get_config_dir() -> Path:
+    """Return the hftool config directory.
+
+    ``$HFTOOL_CONFIG`` when set and non-empty (inside Docker this is the
+    mounted config directory), otherwise ``~/.hftool``.
+    """
+    env_dir = os.environ.get("HFTOOL_CONFIG")
+    if env_dir:
+        return Path(env_dir).expanduser()
+    return Path.home() / ".hftool"
+
+
+def get_user_config_path() -> Path:
+    """Return the path of the user config file."""
+    return get_config_dir() / "config.toml"
+
+
+def _apply_values(table, values: Dict[str, Any]) -> None:
+    """Set each value in a TOML table; ``None`` removes the key."""
+    for key, value in values.items():
+        if value is None:
+            if key in table:
+                del table[key]
+        else:
+            table[key] = value
+
+
+def _write_atomic(path: Path, text: str) -> None:
+    """Write ``text`` to ``path`` through a temporary file in the same directory."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        tmp_path.write_text(text, encoding="utf-8")
+        os.replace(tmp_path, path)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink()
+
+
+def save_user_config(section: str, values: Dict[str, Any]) -> Path:
+    """Persist values into one table of the user config file.
+
+    Existing comments and unrelated keys are preserved. A value of ``None``
+    removes the key. The write is atomic.
+
+    Raises:
+        ValueError: If the section or a key name is not ``[A-Za-z0-9_-]+``.
+        HFToolError: If tomlkit is not installed.
+    """
+    if not _SAFE_NAME.match(section or ""):
+        raise ValueError(f"Invalid config section name: {section!r}")
+    for key in values:
+        if not isinstance(key, str) or not _SAFE_NAME.match(key):
+            raise ValueError(f"Invalid config key name: {key!r}")
+
+    try:
+        import tomlkit
+    except ImportError as e:
+        from hftool.utils.errors import HFToolError
+        raise HFToolError(
+            "tomlkit is required to save settings",
+            suggestion="pip install tomlkit",
+            original_error=e,
+        ) from e
+
+    path = get_user_config_path()
+    # Parse errors propagate on purpose: never overwrite a file we cannot read.
+    if path.exists():
+        document = tomlkit.parse(path.read_text(encoding="utf-8"))
+    else:
+        document = tomlkit.document()
+
+    if section not in document:
+        document[section] = tomlkit.table()
+    _apply_values(document[section], values)
+    _write_atomic(path, tomlkit.dumps(document))
+    Config.reset()
+    return path
+
+
+def get_runtime_setting(
+    section: str, key: str, env_var: Optional[str] = None, user_only: bool = False
+) -> Any:
+    """Resolve a runtime setting: env > config ``[section]`` > catalog default.
+
+    With ``user_only`` the project-level ``./.hftool/config.toml`` is ignored. Use it
+    for security-sensitive settings (which Docker image to run, which files to skip
+    as unsafe) that an untrusted working directory must not be able to change.
+    """
+    from hftool.core.models import get_catalog_runtime_config
+
+    default = get_catalog_runtime_config(section).get(key)
+    return Config.get().get_value(
+        key,
+        task=section,
+        default=default,
+        env_var=env_var or f"HFTOOL_{section.upper()}_{key.upper()}",
+        user_only=user_only,
+    )
+
+
 class Config:
     """Configuration manager for hftool (singleton)."""
     
@@ -36,7 +141,8 @@ class Config:
     
     def __init__(self):
         """Initialize configuration manager."""
-        self._config: Dict[str, Any] = {}
+        # The user-only copy is what security-sensitive settings read (no project overrides).
+        self._config, self._user_only_config = {}, {}  # type: Dict[str, Any], Dict[str, Any]
         self._user_config_path: Optional[Path] = None
         self._project_config_path: Optional[Path] = None
         self._loaded = False
@@ -58,6 +164,28 @@ class Config:
         """Reset the singleton instance (mainly for testing)."""
         cls._instance = None
     
+    def _read_config_file(self, path: Path, kind: str) -> Optional[Dict[str, Any]]:
+        """Parse a TOML config file; None when it is absent, too large or unreadable (warned, not fatal)."""
+        import sys
+
+        if not path.exists():
+            return None
+        try:
+            # Security: Check file size before parsing (M-1)
+            file_size = path.stat().st_size
+            if file_size > self.MAX_CONFIG_SIZE:
+                print(
+                    f"Warning: Config file {path} is too large ({file_size} bytes, max {self.MAX_CONFIG_SIZE})",
+                    file=sys.stderr
+                )
+                return None
+            with open(path, "rb") as f:
+                return tomllib.load(f)
+        except Exception as e:
+            # Log error but don't fail - config is optional
+            print(f"Warning: Failed to load {kind} config from {path}: {e}", file=sys.stderr)
+            return None
+
     def _load_config(self) -> None:
         """Load config from all sources (user + project)."""
         if self._loaded:
@@ -69,49 +197,19 @@ class Config:
             return
         
         # Load user config first
-        user_config_path = Path.home() / ".hftool" / "config.toml"
-        if user_config_path.exists():
-            try:
-                # Security: Check file size before parsing (M-1)
-                file_size = user_config_path.stat().st_size
-                if file_size > self.MAX_CONFIG_SIZE:
-                    import sys
-                    print(
-                        f"Warning: Config file {user_config_path} is too large "
-                        f"({file_size} bytes, max {self.MAX_CONFIG_SIZE})",
-                        file=sys.stderr
-                    )
-                else:
-                    with open(user_config_path, "rb") as f:
-                        self._config = tomllib.load(f)
-                    self._user_config_path = user_config_path
-            except Exception as e:
-                # Log error but don't fail - config is optional
-                import sys
-                print(f"Warning: Failed to load user config from {user_config_path}: {e}", file=sys.stderr)
-        
+        user_config = self._read_config_file(get_user_config_path(), "user")
+        if user_config is not None:
+            self._config = user_config
+            self._user_only_config = copy.deepcopy(user_config)
+            self._user_config_path = get_user_config_path()
+
         # Load project config (overrides user config)
         project_config_path = Path.cwd() / ".hftool" / "config.toml"
-        if project_config_path.exists():
-            try:
-                # Security: Check file size before parsing (M-1)
-                file_size = project_config_path.stat().st_size
-                if file_size > self.MAX_CONFIG_SIZE:
-                    import sys
-                    print(
-                        f"Warning: Config file {project_config_path} is too large "
-                        f"({file_size} bytes, max {self.MAX_CONFIG_SIZE})",
-                        file=sys.stderr
-                    )
-                else:
-                    with open(project_config_path, "rb") as f:
-                        project_config = tomllib.load(f)
-                        self._merge(project_config)
-                    self._project_config_path = project_config_path
-            except Exception as e:
-                import sys
-                print(f"Warning: Failed to load project config from {project_config_path}: {e}", file=sys.stderr)
-        
+        project_config = self._read_config_file(project_config_path, "project")
+        if project_config is not None:
+            self._merge(project_config)
+            self._project_config_path = project_config_path
+
         self._loaded = True
     
     def _merge(self, new_config: Dict[str, Any]) -> None:
@@ -134,6 +232,7 @@ class Config:
         task: Optional[str] = None,
         default: Any = None,
         env_var: Optional[str] = None,
+        user_only: bool = False,
     ) -> Any:
         """Get config value with fallback chain.
         
@@ -148,10 +247,12 @@ class Config:
             task: Task name for task-specific config
             default: Default value if not found
             env_var: Environment variable name to check (auto-generated if None)
+            user_only: Ignore the project config; read only the user config
         
         Returns:
             Configuration value
         """
+        config = self._user_only_config if user_only else self._config
         # Check environment variable first
         if env_var is None:
             env_var = f"HFTOOL_{key.upper()}"
@@ -166,18 +267,11 @@ class Config:
         if env_value is not None:
             return self._parse_env_value(env_value)
         
-        # Check task-specific config
-        if task and task in self._config:
-            task_config = self._config[task]
-            if isinstance(task_config, dict) and key in task_config:
-                return task_config[key]
-        
-        # Check defaults section
-        if "defaults" in self._config and isinstance(self._config["defaults"], dict):
-            if key in self._config["defaults"]:
-                return self._config["defaults"][key]
-        
-        # Return default
+        # Task-specific config, then the defaults section, then the provided default
+        for section in (task, "defaults"):
+            table = config.get(section) if section else None
+            if isinstance(table, dict) and key in table:
+                return table[key]
         return default
     
     def _parse_env_value(self, value: str) -> Any:

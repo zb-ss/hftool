@@ -15,6 +15,21 @@ hftool docker build
 hftool docker run -t t2i -i "A sunset over mountains" -o sunset.png
 ```
 
+## Published Image
+
+pip and pipx installs pull the published image (`ghcr.io/zb-ss/hftool`, tags
+`rocm` and `rocm-<version>`) automatically on first use, so no 20-minute build
+is needed. Source checkouts build locally.
+
+```bash
+hftool docker pull     # fetch the published image
+hftool docker update   # pull a newer one (or rebuild a local image)
+```
+
+The TUI Settings screen has an **Update image** action. To pin a version set
+`[docker] image = "ghcr.io/zb-ss/hftool:rocm-0.10.4"` in
+`~/.hftool/config.toml`, or export `HFTOOL_DOCKER_IMAGE`.
+
 ## Why Docker?
 
 | Problem | Docker Solution |
@@ -123,6 +138,7 @@ These are automatically passed through when using `hftool docker run`:
 | `HFTOOL_DEBUG` | Enable debug output (`1` to enable) |
 | `HFTOOL_LOG_FILE` | Log file path (directory is mounted) |
 | `HFTOOL_AUTO_DOWNLOAD` | Auto-download models (default: `1` in Docker) |
+| `HFTOOL_DOCKER_IMAGE` | Image reference to use instead of the default |
 
 ## GPU-Specific Notes
 

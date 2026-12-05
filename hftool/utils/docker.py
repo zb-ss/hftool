@@ -4,7 +4,9 @@ Provides seamless container-based execution with automatic hardware detection
 and first-run setup experience.
 """
 
+import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -12,6 +14,20 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
+
+from hftool.utils.docker_launch import run_command_prefix, run_container, wants_tty
+from hftool.utils.placement_env import (
+    PLANNED_MULTI_GPU_ENV,
+    is_cpu_offload_disabled,
+    is_cpu_offload_requested,
+    is_multi_gpu_disabled,
+    is_multi_gpu_value,
+    is_valid_cpu_offload_setting,
+    is_valid_multi_gpu_setting,
+)
+
+# Exit code the in-container TUI returns to ask the host launcher to update the image.
+IMAGE_UPDATE_EXIT_CODE = 75
 
 
 class GPUPlatform(Enum):
@@ -388,7 +404,7 @@ def check_image_available(image_name: str) -> bool:
     """Check if a Docker image is available locally.
 
     Args:
-        image_name: Docker image name (e.g., "hftool:rocm")
+        image_name: Docker image name (e.g., a local tag or registry reference)
 
     Returns:
         True if image exists locally
@@ -404,6 +420,68 @@ def check_image_available(image_name: str) -> bool:
         return False
 
 
+@dataclass(frozen=True)
+class ImageChoice:
+    """The Docker image to use and where the choice came from."""
+
+    name: str
+    source: str  # "override" | "registry" | "local"
+
+
+def _docker_setting(key: str) -> str:
+    from hftool.core.config import get_runtime_setting
+
+    # user_only: a project-level config must not be able to pick the image we run.
+    value = get_runtime_setting("docker", key, user_only=True)
+    return str(value).strip() if value else ""
+
+
+def get_local_image_name(platform: GPUPlatform) -> str:
+    """Tag of the image built from a source checkout."""
+    return _docker_setting("local_image_template").format(platform=platform.value)
+
+
+def get_registry_image_name(platform: GPUPlatform) -> str:
+    """Registry reference (image:tag) of the published image for this version."""
+    from hftool import __version__
+
+    tag = _docker_setting("registry_tag_template").format(
+        platform=platform.value, version=__version__
+    )
+    return f"{_docker_setting('registry_image')}:{tag}"
+
+
+def has_source_checkout() -> bool:
+    """True when the docker/ build files sit next to the package (a source checkout)."""
+    docker_dir = Path(__file__).parent.parent.parent / "docker"
+    return docker_dir.is_dir() and any(docker_dir.glob("Dockerfile.*"))
+
+
+def is_platform_published(platform: GPUPlatform) -> bool:
+    """True when the catalog lists a published registry image for this platform."""
+    from hftool.core.models import get_catalog_runtime_config
+
+    published = get_catalog_runtime_config("docker").get("published_platforms") or []
+    return platform.value in published
+
+
+_is_published = is_platform_published
+
+
+def resolve_image(platform: GPUPlatform) -> ImageChoice:
+    """Pick the image: explicit override, else registry or local per ``image_source``."""
+    override = _docker_setting("image")
+    if override:
+        return ImageChoice(override, "override")
+
+    source = _docker_setting("image_source").lower() or "auto"
+    if source == "auto":
+        source = "local" if has_source_checkout() or not _is_published(platform) else "registry"
+    if source == "local":
+        return ImageChoice(get_local_image_name(platform), "local")
+    return ImageChoice(get_registry_image_name(platform), "registry")
+
+
 def detect_hardware() -> HardwareInfo:
     """Detect available hardware and Docker setup.
 
@@ -415,7 +493,7 @@ def detect_hardware() -> HardwareInfo:
     # Check for ROCm first (AMD-first priority)
     rocm_found, rocm_name = detect_rocm_gpu()
     if rocm_found:
-        image = "hftool:rocm"
+        image = resolve_image(GPUPlatform.ROCM).name
         return HardwareInfo(
             platform=GPUPlatform.ROCM,
             gpu_name=rocm_name,
@@ -429,7 +507,7 @@ def detect_hardware() -> HardwareInfo:
     # Check for NVIDIA
     nvidia_found, nvidia_name = detect_nvidia_gpu()
     if nvidia_found:
-        image = "hftool:cuda"
+        image = resolve_image(GPUPlatform.CUDA).name
         return HardwareInfo(
             platform=GPUPlatform.CUDA,
             gpu_name=nvidia_name,
@@ -454,7 +532,7 @@ def detect_hardware() -> HardwareInfo:
         )
 
     # CPU fallback
-    image = "hftool:cpu"
+    image = resolve_image(GPUPlatform.CPU).name
     return HardwareInfo(
         platform=GPUPlatform.CPU,
         gpu_name=None,
@@ -593,6 +671,96 @@ def _fix_hf_cache_permissions(hf_home: str) -> None:
         pass  # Best-effort — user will see the permission error if this fails
 
 
+_NUMERIC_PLACEMENT_NAME = re.compile(r"^HFTOOL_(OFFLOAD_MEMORY|VIDEO_PLACEMENT)_[A-Z0-9_]+$")
+
+
+def _is_valid_number(value: str) -> bool:
+    try:
+        return math.isfinite(float(value))
+    except ValueError:
+        return False
+
+
+def collect_explicit_placement_env(environ: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    """The user's explicit placement settings that a container run must see.
+
+    Only HFTOOL_CPU_OFFLOAD, HFTOOL_MULTI_GPU and the numeric HFTOOL_OFFLOAD_MEMORY_* and
+    HFTOOL_VIDEO_PLACEMENT_* tunables are forwarded, and only with a valid value; other
+    variables are never passed on.
+    """
+    source = os.environ if environ is None else environ
+    forwarded: Dict[str, str] = {}
+    # The host re-exec sets HFTOOL_MULTI_GPU together with the planner marker: that sharding is the planner's.
+    planner_marked = source.get(PLANNED_MULTI_GPU_ENV, "").strip() == "1"
+    for name, raw in source.items():
+        value = raw.strip().lower()
+        if name == "HFTOOL_CPU_OFFLOAD" and is_valid_cpu_offload_setting(value):
+            forwarded[name] = value
+        elif name == "HFTOOL_MULTI_GPU" and is_valid_multi_gpu_setting(value):
+            if not (planner_marked and is_multi_gpu_value(value)):
+                forwarded[name] = value
+        elif _NUMERIC_PLACEMENT_NAME.match(name) and _is_valid_number(value):
+            forwarded[name] = value
+    return forwarded
+
+
+def _user_models_dir() -> Optional[str]:
+    """Host models directory to bind-mount, from the environment or user config only.
+
+    A project-level ``models_dir`` is ignored (with a warning) so a checked-out
+    project cannot choose which host directory the container can write to.
+    """
+    from hftool.core.config import Config
+
+    config = Config.get()
+    models_dir = config.get_value("models_dir", default=None, user_only=True)
+    if os.environ.get("HFTOOL_MODELS_DIR") is None:
+        project_dir = config.get_value("models_dir", default=None)
+        if project_dir and project_dir != models_dir:
+            print(
+                "Warning: ignoring models_dir from the project config for the Docker mount; "
+                "set it in the user config or HFTOOL_MODELS_DIR.",
+                file=sys.stderr,
+            )
+    return os.path.expanduser(str(models_dir)) if models_dir else None
+
+
+def _container_env_args(
+    image: str,
+    host_models_dir: str,
+    extra_env: Optional[Dict[str, str]],
+    multi_gpu: bool,
+    cpu_offload: bool,
+    auto_placement: bool,
+) -> List[str]:
+    """``-e`` arguments for image identity, caller extras and GPU placement settings."""
+    args: List[str] = []
+    # Let the in-container TUI know which image it runs in and where models live on the host.
+    args.extend(["-e", f"HFTOOL_DOCKER_IMAGE={image}"])
+    args.extend(["-e", f"HFTOOL_HOST_MODELS_DIR={host_models_dir}"])
+    for env_key, env_value in (extra_env or {}).items():
+        args.extend(["-e", f"{env_key}={env_value}"])
+
+    # Shard across GPUs only when asked: a container that merely *sees* several GPUs
+    # picks one per model (and spills over by itself when a model does not fit).
+    # The user's own explicit placement settings go in first; the planner never overrides them.
+    placement_env = collect_explicit_placement_env()
+    planner_sharded = multi_gpu and auto_placement and "HFTOOL_MULTI_GPU" not in placement_env
+    if multi_gpu:
+        placement_env["HFTOOL_MULTI_GPU"] = "1"
+    if cpu_offload:
+        placement_env.setdefault("HFTOOL_CPU_OFFLOAD", "1")
+    for env_key, env_value in sorted(placement_env.items()):
+        args.extend(["-e", f"{env_key}={env_value}"])
+    if auto_placement:
+        # Lets a task that runs out of VRAM retry on more GPUs, then with CPU offload.
+        args.extend(["-e", "HFTOOL_AUTO_PLACEMENT=1"])
+    if planner_sharded:
+        # Tells the container the sharding is the planner's choice, not the user's request.
+        args.extend(["-e", f"{PLANNED_MULTI_GPU_ENV}=1"])
+    return args
+
+
 def get_docker_run_command(
     hardware: HardwareInfo,
     hftool_args: List[str],
@@ -606,6 +774,7 @@ def get_docker_run_command(
     multi_gpu: bool = False,
     cpu_offload: bool = False,
     auto_placement: bool = False,
+    extra_env: Optional[Dict[str, str]] = None,
 ) -> List[str]:
     """Build the docker run command for the detected hardware.
 
@@ -624,6 +793,7 @@ def get_docker_run_command(
         multi_gpu: Shard models across the passed GPUs (HFTOOL_MULTI_GPU=1).
         cpu_offload: Offload model parts to system RAM (HFTOOL_CPU_OFFLOAD=1).
         auto_placement: Allow out-of-memory fallback to more GPUs, then CPU offload.
+        extra_env: Additional KEY=VALUE environment variables for the container.
 
     Returns:
         List of command arguments for subprocess
@@ -639,18 +809,15 @@ def get_docker_run_command(
     _fix_hf_cache_permissions(hf_home)
 
     # Support custom model directory (e.g., HFTOOL_MODELS_DIR=/data3/.hftool/models/)
-    models_dir = os.environ.get("HFTOOL_MODELS_DIR")
-    if models_dir:
-        models_dir = os.path.expanduser(models_dir)
+    models_dir = _user_models_dir()
+    host_models_dir = models_dir or os.path.join(hftool_config, "models")
 
     # Decide on TTY allocation. An interactive terminal gets "-it" (keeps the
     # rich progress UI and lets the wizard read input); a headless/CI run gets
     # "-i" only, because "-t" without a real TTY makes Docker abort with
     # "the input device is not a TTY". stdin is still attached so piped input
     # works either way.
-    if tty is None:
-        tty = sys.stdin.isatty() and sys.stdout.isatty()
-    cmd = ["docker", "run", "--rm", "-it"] if tty else ["docker", "run", "--rm", "-i"]
+    cmd = run_command_prefix(wants_tty(tty))
 
     # Run as current user to avoid permission issues with created files
     # This ensures output files are owned by the host user, not root
@@ -794,15 +961,9 @@ def get_docker_run_command(
     # Environment variables
     cmd.extend(["-e", "HFTOOL_AUTO_DOWNLOAD=1"])
 
-    # Shard across GPUs only when asked: a container that merely *sees* several GPUs
-    # picks one per model (and spills over by itself when a model does not fit).
-    if multi_gpu:
-        cmd.extend(["-e", "HFTOOL_MULTI_GPU=1"])
-    if cpu_offload:
-        cmd.extend(["-e", "HFTOOL_CPU_OFFLOAD=1"])
-    if auto_placement:
-        # Lets a task that runs out of VRAM retry on more GPUs, then with CPU offload.
-        cmd.extend(["-e", "HFTOOL_AUTO_PLACEMENT=1"])
+    cmd.extend(_container_env_args(
+        hardware.recommended_image, host_models_dir, extra_env, multi_gpu, cpu_offload, auto_placement
+    ))
 
     # Secrets are passed by name: docker copies the value from this process's environment,
     # so it never appears in the docker command line (visible to other users via ps).
@@ -909,7 +1070,7 @@ def build_image(
     except ImportError:
         version = "0.6.0"
 
-    image_name = f"hftool:{platform.value}"
+    image_name = get_local_image_name(platform)
     cmd = [
         "docker", "build",
         "-f", dockerfile,
@@ -931,6 +1092,47 @@ def build_image(
         return False
 
 
+def _build_missing_image(hardware: HardwareInfo) -> bool:
+    """Build the local image for ``hardware`` from the source checkout."""
+    name = get_local_image_name(hardware.platform)
+    print(f"Building {name}...")
+    if not build_image(hardware.platform, str(Path(__file__).parent.parent.parent)):
+        print(f"Failed to build {name}")
+        return False
+    return True
+
+
+def update_image(hardware: HardwareInfo) -> bool:
+    """Refresh the image: rebuild a local one, pull a registry or override one."""
+    choice = resolve_image(hardware.platform)
+    if choice.source == "local":
+        return build_image(hardware.platform)
+    return pull_image(choice.name)
+
+
+def _ensure_image(hardware: HardwareInfo) -> bool:
+    """Build or pull the missing image; may switch ``hardware`` to a local fallback image."""
+    if resolve_image(hardware.platform).source == "local":
+        return _build_missing_image(hardware)
+    print(f"Pulling {hardware.recommended_image} (first run only, this is a large download)...")
+    if pull_image(hardware.recommended_image):
+        return True
+    local_name = get_local_image_name(hardware.platform)
+    if check_image_available(local_name):
+        print(f"Pull failed; using the local image {local_name}.")
+        hardware.recommended_image = local_name
+        return True
+    if has_source_checkout():
+        print(f"Pull failed; building {local_name} locally instead.")
+        hardware.recommended_image = local_name
+        return _build_missing_image(hardware)
+    print(f"Error: could not pull {hardware.recommended_image}.")
+    print("Check the network, run 'docker pull "
+          f"{hardware.recommended_image}' yourself, or set HFTOOL_DOCKER_IMAGE "
+          "to an image you already have.")
+    return False
+
+
 def run_in_docker(
     hftool_args: List[str],
     hardware: Optional[HardwareInfo] = None,
@@ -940,6 +1142,7 @@ def run_in_docker(
     multi_gpu: bool = False,
     cpu_offload: bool = False,
     auto_placement: bool = False,
+    extra_env: Optional[Dict[str, str]] = None,
 ) -> Tuple[int, Optional[str]]:
     """Run hftool command in Docker container.
 
@@ -968,20 +1171,8 @@ def run_in_docker(
         return 1, None
 
     # Build or pull image if needed
-    if not hardware.image_available and auto_setup:
-        print(f"Building {hardware.recommended_image}...")
-        # Try to find project root for building
-        project_root = Path(__file__).parent.parent.parent
-        if (project_root / "docker").exists():
-            if not build_image(hardware.platform, str(project_root)):
-                print(f"Failed to build {hardware.recommended_image}")
-                return 1, None
-        else:
-            # Can't build locally, would need to pull from registry
-            print(f"Image {hardware.recommended_image} not found.")
-            print("Please build the image first:")
-            print(f"  cd <hftool-repo> && docker build -f docker/Dockerfile.{hardware.platform.value} -t {hardware.recommended_image} .")
-            return 1, None
+    if not hardware.image_available and auto_setup and not _ensure_image(hardware):
+        return 1, None
 
     # Process output paths - translate ~/path to container paths and get mount info
     processed_args, output_volume, host_output_path = process_docker_args(
@@ -997,13 +1188,11 @@ def run_in_docker(
         multi_gpu=multi_gpu,
         cpu_offload=cpu_offload,
         auto_placement=auto_placement,
+        extra_env=extra_env,
     )
 
     try:
-        result = subprocess.run(cmd)
-        return result.returncode, host_output_path
-    except KeyboardInterrupt:
-        return 130, host_output_path  # Standard exit code for SIGINT
+        return run_container(cmd, tty=wants_tty(tty)), host_output_path
     except Exception as e:
         print(f"Error running Docker: {e}")
         return 1, None
@@ -1187,6 +1376,21 @@ class AmdGpuPlan:
     reason: str = ""
 
 
+def _sharding_allowed() -> bool:
+    """False when the user turned sharding off (HFTOOL_MULTI_GPU=0) or asked for CPU offload."""
+    return not (is_multi_gpu_disabled() or is_cpu_offload_requested())
+
+
+def _with_offload_choice(single: AmdGpuPlan, required_vram_gb: float) -> AmdGpuPlan:
+    """Mark the single-GPU plan as offloading to RAM unless HFTOOL_CPU_OFFLOAD=0 forbids it."""
+    single.cpu_offload = not is_cpu_offload_disabled()
+    if single.cpu_offload:
+        single.reason += f"; needs {required_vram_gb:.0f} GB, so parts are offloaded to system RAM"
+    else:
+        single.reason += f"; needs {required_vram_gb:.0f} GB, but HFTOOL_CPU_OFFLOAD=0 rules out offload"
+    return single
+
+
 def plan_amd_gpus(
     gpus: List[GPUInfo],
     required_vram_gb: Optional[float] = None,
@@ -1217,7 +1421,7 @@ def plan_amd_gpus(
         return max(0.0, gpu.live_free_vram_gb - reserve - penalty)
 
     combined = sum(headroom(gpu) for gpu in gpus)
-    if len(gpus) > 1 and combined >= required_vram_gb:
+    if len(gpus) > 1 and combined >= required_vram_gb and _sharding_allowed():
         return AmdGpuPlan(
             sorted(gpu.index for gpu in gpus),
             multi_gpu=True,
@@ -1225,9 +1429,7 @@ def plan_amd_gpus(
                     f"{', '.join(str(g.index) for g in sorted(gpus, key=lambda g: g.index))} "
                     f"({combined:.1f} GB usable)"),
         )
-    single.cpu_offload = True
-    single.reason += f"; needs {required_vram_gb:.0f} GB, so parts are offloaded to system RAM"
-    return single
+    return _with_offload_choice(single, required_vram_gb)
 
 
 def get_required_vram_from_args(args: List[str]) -> Optional[float]:

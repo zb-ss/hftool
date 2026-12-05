@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import itertools
 import re
 from dataclasses import dataclass, field
 from enum import Enum
 from importlib import resources
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 try:
     import tomllib
@@ -18,6 +19,7 @@ except ImportError:  # pragma: no cover - exercised on Python 3.10
 CATALOG_VERSION = 1
 _VALID_STATUS = frozenset({"standard", "recommended", "legacy", "experimental"})
 _CLASS_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
+_ENVIRONMENT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 
 
 class CatalogError(ValueError):
@@ -43,6 +45,28 @@ class AdapterInfo:
     revision: Optional[str] = None
     scheduler_class: Optional[str] = None
     scheduler_config: Dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class OptionSpec:
+    """Optional UI/validation constraints for one inference option."""
+
+    label: Optional[str] = None
+    min: Optional[float] = None
+    max: Optional[float] = None
+    choices: tuple = ()
+
+    def validate(self, key: str, value: Any) -> Optional[str]:
+        """Return an error message when value violates the schema, else None."""
+        if self.choices and value not in self.choices:
+            allowed = ", ".join(str(choice) for choice in self.choices)
+            return f"{key} must be one of: {allowed}"
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            if self.min is not None and value < self.min:
+                return f"{key} must be at least {self.min:g}"
+            if self.max is not None and value > self.max:
+                return f"{key} must be at most {self.max:g}"
+        return None
 
 
 @dataclass
@@ -73,6 +97,8 @@ class ModelInfo:
     adapter: Optional[AdapterInfo] = None
     inference_defaults: Dict[str, Any] = field(default_factory=dict)
     load_defaults: Dict[str, Any] = field(default_factory=dict)
+    environment: Optional[str] = None
+    option_schema: Dict[str, OptionSpec] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         """Keep the historical metadata mapping compatible with callers."""
@@ -130,6 +156,21 @@ class ModelCatalog:
     verified: Optional[str]
     models: Dict[str, Dict[str, ModelInfo]]
     runtime: Dict[str, Any]
+    environments: Dict[str, "EnvironmentSpec"] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class EnvironmentSpec:
+    """Isolated runtime environment for models with conflicting dependencies."""
+
+    name: str
+    description: str
+    requirements: List[str]
+    torch_requirements: List[str]
+    pip_index_url: Optional[str]
+    source_url: Optional[str]
+    source_subdir: Optional[str]
+    source_sha256: Optional[str] = None
 
 
 def _require_string(
@@ -216,19 +257,66 @@ def _parse_adapter(raw: Any, location: str) -> Optional[AdapterInfo]:
     )
 
 
-def _parse_model(raw: Any, location: str) -> ModelInfo:
-    if not isinstance(raw, Mapping):
-        raise CatalogError(f"{location}: model entry must be a table")
+def _parse_bounds(entry: Mapping[str, Any], where: str) -> Dict[str, Optional[float]]:
+    bounds: Dict[str, Optional[float]] = {}
+    for bound in ("min", "max"):
+        value = entry.get(bound)
+        if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))):
+            raise CatalogError(f"{where}: '{bound}' must be a number")
+        bounds[bound] = value
+    if bounds["min"] is not None and bounds["max"] is not None and bounds["max"] < bounds["min"]:
+        raise CatalogError(f"{where}: 'max' must be at least 'min'")
+    return bounds
 
+
+def _parse_choices(entry: Mapping[str, Any], where: str) -> list:
+    choices = entry.get("choices", [])
+    if not isinstance(choices, list) or any(type(choice) not in (int, float, str) for choice in choices):
+        raise CatalogError(f"{where}: 'choices' must be a list of strings or numbers")
+    return choices
+
+
+def _parse_option_schema(
+    raw: Any, inference: Mapping[str, Any], location: str
+) -> Dict[str, OptionSpec]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, Mapping):
+        raise CatalogError(f"{location}: 'options' must be a table")
+    schema: Dict[str, OptionSpec] = {}
+    for key, entry in raw.items():
+        where = f"{location}.options.{key}"
+        if not isinstance(entry, Mapping):
+            raise CatalogError(f"{where}: option entry must be a table")
+        if key not in inference:
+            raise CatalogError(f"{where}: option has no matching inference default")
+        bounds = _parse_bounds(entry, where)
+        choices = _parse_choices(entry, where)
+        schema[key] = OptionSpec(
+            label=_optional_string(entry, "label", where),
+            min=bounds["min"],
+            max=bounds["max"],
+            choices=tuple(choices),
+        )
+    return schema
+
+
+def _parse_model_type(raw: Mapping[str, Any], location: str) -> ModelType:
     model_type_value = _require_string(raw, "model_type", location)
     try:
-        model_type = ModelType(model_type_value)
+        return ModelType(model_type_value)
     except ValueError as error:
         valid = ", ".join(item.value for item in ModelType)
         raise CatalogError(
             f"{location}: unknown model_type '{model_type_value}' (expected {valid})"
         ) from error
 
+
+def _parse_model(raw: Any, location: str) -> ModelInfo:
+    if not isinstance(raw, Mapping):
+        raise CatalogError(f"{location}: model entry must be a table")
+
+    model_type = _parse_model_type(raw, location)
     size_gb = _optional_number(raw, "size_gb", location)
     if size_gb is None or size_gb <= 0:
         raise CatalogError(f"{location}: 'size_gb' must be greater than zero")
@@ -313,7 +401,94 @@ def _parse_model(raw: Any, location: str) -> ModelInfo:
         adapter=adapter,
         inference_defaults=dict(inference),
         load_defaults=dict(load),
+        environment=_optional_string(raw, "environment", location),
+        option_schema=_parse_option_schema(raw.get("options"), inference, location),
     )
+
+
+def _optional_https_url(entry: Mapping[str, Any], field_name: str, location: str) -> Optional[str]:
+    value = _optional_string(entry, field_name, location)
+    if value is not None and not value.startswith("https://"):
+        raise CatalogError(f"{location}: '{field_name}' must start with https://")
+    return value
+
+
+def _parse_source_subdir(raw: Mapping[str, Any], location: str) -> Optional[str]:
+    source_subdir = _optional_string(raw, "source_subdir", location)
+    if source_subdir is not None:
+        parts = source_subdir.replace("\\", "/").split("/")
+        if source_subdir.startswith(("/", "\\")) or ".." in parts:
+            raise CatalogError(f"{location}: 'source_subdir' must be a relative path without '..'")
+    return source_subdir
+
+
+def _parse_source_sha256(raw: Mapping[str, Any], location: str) -> Optional[str]:
+    source_sha256 = _optional_string(raw, "source_sha256", location)
+    if source_sha256 is None:
+        return None
+    source_sha256 = source_sha256.lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", source_sha256):
+        raise CatalogError(f"{location}: 'source_sha256' must be 64 hexadecimal characters")
+    if raw.get("source_url") is None:
+        raise CatalogError(f"{location}: 'source_sha256' requires 'source_url'")
+    return source_sha256
+
+
+def _parse_environment(name: Any, raw: Any, location: str) -> EnvironmentSpec:
+    if not isinstance(name, str) or not _ENVIRONMENT_NAME_RE.fullmatch(name):
+        raise CatalogError(f"{location}: environment name must match [a-z0-9][a-z0-9_-]*")
+    if not isinstance(raw, Mapping):
+        raise CatalogError(f"{location}: environment entry must be a table")
+
+    requirements = _string_list(raw, "requirements", location)
+    if not requirements:
+        raise CatalogError(f"{location}: 'requirements' must be a non-empty array of strings")
+    description = raw.get("description", "")
+    if not isinstance(description, str):
+        raise CatalogError(f"{location}: 'description' must be a string")
+
+    source_subdir = _parse_source_subdir(raw, location)
+    source_sha256 = _parse_source_sha256(raw, location)
+
+    return EnvironmentSpec(
+        name=name,
+        description=description,
+        requirements=requirements,
+        torch_requirements=_string_list(raw, "torch_requirements", location),
+        pip_index_url=_optional_https_url(raw, "pip_index_url", location),
+        source_url=_optional_https_url(raw, "source_url", location),
+        source_subdir=source_subdir,
+        source_sha256=source_sha256,
+    )
+
+
+def _parse_environments(runtime: Mapping[str, Any]) -> Dict[str, EnvironmentSpec]:
+    raw_environments = runtime.get("environments", {})
+    if not isinstance(raw_environments, Mapping):
+        raise CatalogError("runtime.environments: must be a table")
+    return {
+        name: _parse_environment(name, raw, f"runtime.environments.{name}")
+        for name, raw in raw_environments.items()
+    }
+
+
+def _read_runtime(document: Mapping[str, Any]) -> Tuple[Mapping[str, Any], Dict[str, EnvironmentSpec]]:
+    runtime = document.get("runtime", {})
+    if not isinstance(runtime, Mapping):
+        raise CatalogError("catalog: [runtime] must be a table")
+    return runtime, _parse_environments(runtime)
+
+
+def _check_model_environment(info: ModelInfo, environments: Mapping[str, EnvironmentSpec], location: str) -> None:
+    if info.environment is None:
+        return
+    if info.environment not in environments:
+        raise CatalogError(f"{location}: unknown environment '{info.environment}'")
+    if info.pip_dependencies:
+        raise CatalogError(
+            f"{location}: a model with an environment must not declare "
+            "dependencies; declare its packages in the environment's requirements"
+        )
 
 
 def _load_catalog_document(catalog_path: Optional[Path] = None) -> Mapping[str, Any]:
@@ -347,6 +522,8 @@ def read_model_catalog(catalog_path: Optional[Path] = None) -> ModelCatalog:
     if not isinstance(raw_tasks, Mapping) or not raw_tasks:
         raise CatalogError("catalog: [tasks] must contain at least one task")
 
+    runtime, environments = _read_runtime(document)
+
     registry: Dict[str, Dict[str, ModelInfo]] = {}
     for task_name, task_entry in raw_tasks.items():
         location = f"tasks.{task_name}"
@@ -363,6 +540,7 @@ def read_model_catalog(catalog_path: Optional[Path] = None) -> ModelCatalog:
         for model_key, raw_model in raw_models.items():
             model_location = f"{location}.models.{model_key}"
             info = _parse_model(raw_model, model_location)
+            _check_model_environment(info, environments, model_location)
             if info.is_default:
                 default_count += 1
             for alias in info.aliases:
@@ -378,15 +556,12 @@ def read_model_catalog(catalog_path: Optional[Path] = None) -> ModelCatalog:
             raise CatalogError(f"{location}: only one model may be the default")
         registry[task_name] = models
 
-    runtime = document.get("runtime", {})
-    if not isinstance(runtime, Mapping):
-        raise CatalogError("catalog: [runtime] must be a table")
-
     return ModelCatalog(
         version=version,
         verified=catalog_meta.get("verified"),
         models=registry,
         runtime=dict(runtime),
+        environments=environments,
     )
 
 
@@ -405,15 +580,40 @@ def get_catalog_runtime_config(section: str) -> Dict[str, Any]:
     return dict(value) if isinstance(value, Mapping) else {}
 
 
-def get_models_for_task(task: str) -> Dict[str, ModelInfo]:
-    """Return all canonical catalog models for a task."""
-    from hftool.core.registry import TASK_ALIASES
+def get_environment_spec(name: str) -> EnvironmentSpec:
+    """Return a catalog environment spec, or raise ValueError for an unknown name."""
+    try:
+        return _CATALOG.environments[name]
+    except KeyError:
+        known = ", ".join(sorted(_CATALOG.environments)) or "none"
+        raise ValueError(f"Unknown environment: '{name}'. Available: {known}") from None
 
+
+def _custom_models() -> Dict[str, Dict[str, ModelInfo]]:
+    """User-installed custom models (imported lazily: that module depends on this one)."""
+    from hftool.core.custom_models import load_custom_models
+
+    return load_custom_models()
+
+
+def get_models_for_task(task: str) -> Dict[str, ModelInfo]:
+    """Return catalog models plus user-installed custom models for a task."""
+    from hftool.core.registry import TASK_ALIASES
     resolved_task = TASK_ALIASES.get(task, task)
-    if resolved_task not in MODEL_REGISTRY:
+    custom = _custom_models().get(resolved_task, {})
+    if resolved_task not in MODEL_REGISTRY and not custom:
         available = list(MODEL_REGISTRY)
         raise ValueError(f"Unknown task: '{task}'. Available: {', '.join(available)}")
-    return MODEL_REGISTRY[resolved_task]
+    return {**MODEL_REGISTRY.get(resolved_task, {}), **custom}
+
+
+def get_all_models() -> Dict[str, Dict[str, ModelInfo]]:
+    """Return catalog and custom models for every task."""
+    custom = _custom_models()
+    merged = {task: {**models, **custom.get(task, {})} for task, models in MODEL_REGISTRY.items()}
+    for task, models in custom.items():
+        merged.setdefault(task, dict(models))
+    return merged
 
 
 def _find_alias(models: Mapping[str, ModelInfo], requested: str) -> Optional[ModelInfo]:
@@ -467,9 +667,9 @@ def get_default_model_info(task: str) -> ModelInfo:
 
 
 def find_model_by_repo_id(repo_id: str) -> Optional[tuple]:
-    """Find the first catalog model using a repository ID."""
+    """Find the first model (catalog first, then custom) using a repository ID."""
     repo_lower = repo_id.lower()
-    for task, models in MODEL_REGISTRY.items():
+    for task, models in itertools.chain(MODEL_REGISTRY.items(), _custom_models().items()):
         for short_name, info in models.items():
             if info.repo_id.lower() == repo_lower:
                 return (task, short_name, info)

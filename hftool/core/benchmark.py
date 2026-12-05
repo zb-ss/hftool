@@ -10,6 +10,8 @@ import os
 import statistics
 from pathlib import Path
 from typing import Optional, Dict, Any, List
+
+from hftool.utils.placement_env import is_cpu_offload_requested
 from dataclasses import dataclass, asdict
 import click
 
@@ -317,8 +319,7 @@ def _run_image_benchmark(
         warm_inference_times=warm_times,
         gpu_free_before=gpu_free_before,
         gpu_free_after=gpu_free_after,
-        cpu_offload=os.environ.get("HFTOOL_CPU_OFFLOAD", "").lower()
-        in {"1", "2", "true", "yes"},
+        cpu_offload=is_cpu_offload_requested(),
     )
 
 
@@ -434,60 +435,58 @@ def run_benchmark(
             # Start timing for the full execution (load + inference)
             exec_start = time.time()
             
-            # Create task handler
-            if resolved_task == "text-to-image":
-                from hftool.tasks.text_to_image import create_task
-                task_handler = create_task(device=device, dtype=dtype)
-            elif resolved_task == "image-to-image":
-                from hftool.tasks.image_to_image import create_task
-                task_handler = create_task(device=device, dtype=dtype)
-            elif resolved_task in ("text-to-video", "image-to-video"):
-                from hftool.tasks.text_to_video import create_task
-                mode = task_config.config.get("mode", "t2v")
-                task_handler = create_task(device=device, dtype=dtype, mode=mode)
-            elif resolved_task == "text-to-speech":
-                from hftool.tasks.text_to_speech import create_task
-                task_handler = create_task(device=device, dtype=dtype)
-            elif resolved_task == "automatic-speech-recognition":
-                from hftool.tasks.speech_to_text import create_task
-                task_handler = create_task(device=device, dtype=dtype)
-            else:
-                from hftool.tasks.transformers_generic import create_task
-                task_handler = create_task(task_name=resolved_task, device=device, dtype=dtype)
+            from hftool.core.executor import build_model_runtime_kwargs, create_task_handler
 
-            if resolved_task == "text-to-image":
-                from hftool.core.executor import build_model_runtime_kwargs
+            use_environment = bool(model_info and model_info.environment)
+            adapter_source = str(adapter_path) if adapter_path else None
 
-                load_kwargs, _ = (
-                    build_model_runtime_kwargs(
-                        model_info,
-                        str(adapter_path) if adapter_path else None,
-                    )
-                    if model_info
-                    else ({}, {})
-                )
-                return _run_image_benchmark(
-                    task_handler=task_handler,
-                    model_to_load=model_to_load,
-                    model_info=model_info,
-                    model=model,
-                    repo_id=repo_id,
-                    resolved_task=resolved_task,
-                    timestamp=timestamp,
+            if use_environment:
+                from hftool.core.environments import run_task_in_environment
+
+                load_kwargs, infer_kwargs = build_model_runtime_kwargs(model_info, adapter_source)
+                run_task_in_environment(
+                    model_info.environment,
+                    task_name=resolved_task,
+                    model=model_to_load,
+                    input_data=input_data,
+                    output_path=tmp_output,
                     device=device,
                     dtype=dtype,
                     load_kwargs=load_kwargs,
-                    verbose=verbose,
+                    infer_kwargs=infer_kwargs,
+                    extra_kwargs=dict(test_params),
                 )
-            
-            # Execute (this loads model and runs inference)
-            task_handler.execute(
-                model=model_to_load,
-                input_data=input_data,
-                output_path=tmp_output,
-                **test_params
-            )
-            
+            else:
+                task_handler = create_task_handler(resolved_task, task_config, device, dtype)
+
+                if resolved_task == "text-to-image":
+                    load_kwargs, _ = (
+                        build_model_runtime_kwargs(model_info, adapter_source)
+                        if model_info
+                        else ({}, {})
+                    )
+                    return _run_image_benchmark(
+                        task_handler=task_handler,
+                        model_to_load=model_to_load,
+                        model_info=model_info,
+                        model=model,
+                        repo_id=repo_id,
+                        resolved_task=resolved_task,
+                        timestamp=timestamp,
+                        device=device,
+                        dtype=dtype,
+                        load_kwargs=load_kwargs,
+                        verbose=verbose,
+                    )
+
+                # Execute (this loads model and runs inference)
+                task_handler.execute(
+                    model=model_to_load,
+                    input_data=input_data,
+                    output_path=tmp_output,
+                    **test_params
+                )
+
             total_time = time.time() - exec_start
             # Estimate load vs inference (roughly 1/3 load, 2/3 inference for most models)
             load_time = total_time * 0.3

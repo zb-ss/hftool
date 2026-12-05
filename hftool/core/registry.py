@@ -71,7 +71,7 @@ TASK_REGISTRY: Dict[str, TaskConfig] = {
         default_models=[
             "hunyuanvideo-community/HunyuanVideo-1.5-Diffusers-480p_t2v",
             "THUDM/CogVideoX-5b",
-            "Wan-AI/Wan2.1-T2V-1.3B",
+            "Wan-AI/Wan2.1-T2V-1.3B-Diffusers",
         ],
         description="Generate videos from text prompts (HunyuanVideo, CogVideoX, Wan2.2)",
     ),
@@ -278,10 +278,10 @@ TASK_REGISTRY: Dict[str, TaskConfig] = {
         output_type="text",
         required_deps=["transformers", "PIL", "torch", "accelerate"],
         default_models=[
-            "Qwen/Qwen3.5-9B",
-            "Qwen/Qwen3.5-4B",
+            "Qwen/Qwen3-VL-8B-Instruct",
+            "Qwen/Qwen3-VL-4B-Instruct",
         ],
-        description="Analyze images with vision-language models (Qwen 3.5, InternVL)",
+        description="Analyze images with vision-language models (Qwen 3 VL, InternVL)",
     ),
 
     # ============================================

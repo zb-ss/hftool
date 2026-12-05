@@ -8,11 +8,15 @@
 curl -fsSL https://raw.githubusercontent.com/zb-ss/hftool/master/install.sh | bash
 ```
 
-This auto-detects your GPU, builds a Docker image, and creates a wrapper at `~/.local/bin/hftool`. See [Docker Install](docker.md) for details and options.
+This auto-detects your GPU, fetches the Docker image (the published image for pip/pipx installs, a local build in a source checkout), and creates a wrapper at `~/.local/bin/hftool`. See [Docker Install](docker.md) for details and options.
 
 ---
 
 ## pip Install
+
+pip and pipx installs run models in Docker with the published ROCm image
+(`hftool docker pull` fetches it; it is also pulled automatically on first
+use). `hftool docker update` refreshes it. See [Docker Guide](docker.md).
 
 ```bash
 pip install hftool

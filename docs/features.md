@@ -4,6 +4,7 @@
 
 ## Table of Contents
 - [Terminal UI](#terminal-ui-primary-interface)
+- [Task Screen Options](#task-screen-options)
 - [File Picker](#file-picker)
 - [Interactive JSON Builder](#interactive-json-builder)
 - [Command History](#command-history)
@@ -29,6 +30,32 @@ headroom preflight before loading a pipeline.
 The task, model-management, settings, and voiceover screens share the same
 container runtime and catalog/executor paths. Use `hftool tui --native` only for
 development or a deliberately managed native environment.
+
+### Task Screen Options
+
+- **Per-model options**: the task screen shows one field per scalar default of
+  the highlighted model (for example image size or steps) and rebuilds them
+  when you highlight another model. Changed values are sent with the request;
+  an invalid value shows an error and nothing starts.
+- **Input file**: tasks that take an image, audio or video file show an input
+  field with a Browse button that opens the file picker, filtered by file type.
+  Image tasks also accept a prompt next to the file.
+- **Settings**: device, dtype, models directory and auto-download are saved
+  to `config.toml` (see [configuration.md](configuration.md)).
+- **Find, updates, image update**: see [models.md](models.md) and
+  [docker.md](docker.md).
+
+### Stand-alone vision-language
+
+Describe an image without the voiceover flow:
+
+```bash
+hftool docker run -- -t vlm -m qwen3-vl-2b \
+  -i '{"image": "photo.jpg", "prompt": "Describe this image"}' -o out.txt
+```
+
+The input may also be a bare image path (the default prompt is used) or a bare
+text prompt.
 
 ---
 

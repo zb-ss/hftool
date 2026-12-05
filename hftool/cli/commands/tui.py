@@ -48,15 +48,39 @@ def _run_native_tui():
         click.echo("Error: Textual is required for the TUI.", err=True)
         click.echo("Install with: pip install textual", err=True)
         sys.exit(1)
-
     app = HFToolApp()
     app.run()
+    raise SystemExit(app.return_code or 0)
+
+
+def _docker_tui_loop(hw, gpu: str | None, gpu_indices, auto_gpu: bool) -> None:
+    """Run the in-container TUI; an image-update request refreshes the image and restarts it."""
+    from hftool.utils.docker import IMAGE_UPDATE_EXIT_CODE, detect_hardware, run_in_docker, update_image
+
+    while True:
+        exit_code, _ = run_in_docker(
+            ["tui", "--native"],
+            hw,
+            gpu_indices=gpu_indices,
+            tty=True,
+            multi_gpu=bool(gpu) and (gpu.strip().lower() == "all" or "," in gpu),
+            auto_placement=auto_gpu,
+            extra_env={"HFTOOL_LAUNCHER_FEATURES": "image-update"},
+        )
+        if exit_code != IMAGE_UPDATE_EXIT_CODE:
+            raise SystemExit(exit_code)
+
+        # The TUI asked for an image update: it has no Docker access, so do it here.
+        click.echo("Updating the hftool Docker image...")
+        if not update_image(hw):
+            click.echo("Image update failed; restarting with the current image.", err=True)
+        hw = detect_hardware()
 
 
 def _run_docker_tui(gpu: str | None):
     """Launch TUI inside Docker container."""
     from hftool.utils.docker import (
-        detect_hardware, run_in_docker, GPUPlatform,
+        detect_hardware, GPUPlatform,
         parse_gpu_arg,
     )
 
@@ -89,12 +113,4 @@ def _run_docker_tui(gpu: str | None):
     # Launch TUI inside Docker — pass "tui --native" so the container
     # doesn't try to nest another Docker layer
     # The TUI is a full-screen Textual app — it always needs a pseudo-TTY.
-    exit_code, _ = run_in_docker(
-        ["tui", "--native"],
-        hw,
-        gpu_indices=gpu_indices,
-        tty=True,
-        multi_gpu=bool(gpu) and (gpu.strip().lower() == "all" or "," in gpu),
-        auto_placement=auto_gpu,
-    )
-    raise SystemExit(exit_code)
+    _docker_tui_loop(hw, gpu, gpu_indices, auto_gpu)

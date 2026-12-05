@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 from typing import Any, Dict, Optional
 
+from hftool.utils.placement_env import is_cpu_offload_value
+
 
 def _is_enabled(name: str) -> bool:
     """Return whether an opt-in environment flag is enabled."""
@@ -196,7 +198,7 @@ def load_catalog_pipeline(
     elif cpu_offload == "2" and hasattr(pipeline, "enable_sequential_cpu_offload"):
         click.echo("Enabling sequential CPU offload...")
         pipeline.enable_sequential_cpu_offload()
-    elif cpu_offload in {"1", "true", "yes"} and hasattr(pipeline, "enable_model_cpu_offload"):
+    elif is_cpu_offload_value(cpu_offload) and cpu_offload != "2" and hasattr(pipeline, "enable_model_cpu_offload"):
         click.echo("Enabling model CPU offload...")
         pipeline.enable_model_cpu_offload()
     else:

@@ -1,0 +1,112 @@
+"""Pilot tests for the persisting SettingsScreen."""
+
+import pytest
+
+try:
+    import tomllib
+except ImportError:  # pragma: no cover
+    import tomli as tomllib
+
+from textual.app import App
+from textual.widgets import Input, Select
+
+from hftool.core.config import Config
+from hftool.tui.screens.settings import SettingsScreen
+
+
+class SettingsApp(App):
+    def on_mount(self) -> None:
+        self.push_screen(SettingsScreen())
+
+
+@pytest.fixture(autouse=True)
+def isolated_config(tmp_path, monkeypatch):
+    monkeypatch.setenv("HFTOOL_CONFIG", str(tmp_path))
+    for name in ("HFTOOL_DEVICE", "HFTOOL_DTYPE", "HFTOOL_AUTO_DOWNLOAD", "HFTOOL_MODELS_DIR", "HFTOOL_IN_DOCKER",
+                 "HFTOOL_HOST_MODELS_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.chdir(tmp_path)
+    Config.reset()
+    yield
+    Config.reset()
+
+
+def _read(tmp_path):
+    with open(tmp_path / "config.toml", "rb") as f:
+        return tomllib.load(f)
+
+
+@pytest.mark.asyncio
+async def test_save_and_reload(tmp_path):
+    app = SettingsApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        app.screen.query_one("#device-select", Select).value = "cpu"
+        app.screen.query_one("#dtype-select", Select).value = "float16"
+        await pilot.press("ctrl+s")
+        await pilot.pause()
+
+    defaults = _read(tmp_path)["defaults"]
+    assert defaults["device"] == "cpu"
+    assert defaults["dtype"] == "float16"
+
+    second = SettingsApp()
+    async with second.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        assert second.screen.query_one("#device-select", Select).value == "cpu"
+        assert second.screen.query_one("#dtype-select", Select).value == "float16"
+
+
+@pytest.mark.asyncio
+async def test_save_button_writes_file(tmp_path):
+    app = SettingsApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        app.screen.query_one("#auto-download-select", Select).value = "yes"
+        await pilot.click("#save-settings")
+        await pilot.pause()
+
+    assert _read(tmp_path)["defaults"]["auto_download"] is True
+
+
+@pytest.mark.asyncio
+async def test_env_override_is_disabled_and_not_saved(tmp_path, monkeypatch):
+    monkeypatch.setenv("HFTOOL_DEVICE", "cpu")
+    app = SettingsApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        select = app.screen.query_one("#device-select", Select)
+        assert select.value == "cpu"
+        assert select.disabled
+        app.screen.query_one("#dtype-select", Select).value = "float32"
+        await pilot.press("ctrl+s")
+        await pilot.pause()
+
+    defaults = _read(tmp_path)["defaults"]
+    assert "device" not in defaults
+    assert defaults["dtype"] == "float32"
+
+
+@pytest.mark.asyncio
+async def test_relative_models_dir_is_rejected(tmp_path):
+    app = SettingsApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        app.screen.query_one("#models-dir", Input).value = "relative/models"
+        await pilot.press("ctrl+s")
+        await pilot.pause()
+
+    assert not (tmp_path / "config.toml").exists()
+
+
+@pytest.mark.asyncio
+async def test_docker_shows_host_models_dir(monkeypatch):
+    monkeypatch.setenv("HFTOOL_IN_DOCKER", "1")
+    monkeypatch.setenv("HFTOOL_HOST_MODELS_DIR", "/somewhere/models")
+    monkeypatch.setenv("HFTOOL_MODELS_DIR", "/data/models")
+    app = SettingsApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        field = app.screen.query_one("#models-dir", Input)
+        assert field.value == "/somewhere/models"
+        assert not field.disabled

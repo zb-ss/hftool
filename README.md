@@ -16,8 +16,8 @@ A Docker-first terminal interface for running Hugging Face models, optimized for
 |------|-------|--------|------|
 | Text-to-Image | `t2i` | Z-Image, FLUX.2 Klein 4B, SANA Sprint, Qwen 2512 | [Guide](docs/text-to-image.md) |
 | Image-to-Image | `i2i` | Qwen Image Edit, FLUX.2 Klein 4B/9B, SDXL | [Guide](docs/image-to-image.md) |
-| Text-to-Video | `t2v` | LTX-2, HunyuanVideo, CogVideoX, Wan2.2 | [Guide](docs/text-to-video.md) |
-| Image-to-Video | `i2v` | LTX-2 I2V, HunyuanVideo I2V, Wan2.2 I2V | [Guide](docs/text-to-video.md) |
+| Text-to-Video | `t2v` | HunyuanVideo, CogVideoX, Wan2.2 (LTX-2 legacy) | [Guide](docs/text-to-video.md) |
+| Image-to-Video | `i2v` | HunyuanVideo I2V, Wan2.2 I2V, CogVideoX I2V | [Guide](docs/text-to-video.md) |
 | Voiceover | `vo` | Auto-voiceover (VLM), re-voice (ASR), manual script | [Guide](docs/voiceover.md) |
 | Text-to-Speech | `tts` | Kokoro, Chatterbox (voice cloning), Bark | [Guide](docs/text-to-speech.md) |
 | Speech-to-Text | `asr` | Whisper (with timestamps, SRT export) | [Guide](docs/speech-to-text.md) |
@@ -91,6 +91,14 @@ hftool -t asr -i @ -o transcript.txt
 - **Load-aware GPU selection** — Uses live free VRAM, model requirements, display pressure, and physical GPU identity
 - **Explicit Multi-GPU** — Model sharding is enabled only with `--gpu all` (or an explicit multi-device request)
 
+## Highlights in 0.10.4
+
+- Find, install, update and delete models from the TUI, including any Hugging Face Hub repo
+- Settings, per-model options and an input-file picker in the TUI
+- Published ROCm image (`ghcr.io/zb-ss/hftool`): pip/pipx installs pull it, no local build; `hftool docker pull` / `hftool docker update`
+- Isolated environments for models with conflicting dependencies (example: Ming TTS)
+- Stand-alone vision-language (`-t vlm`) with JSON input
+
 ## Documentation
 
 ### Getting Started
@@ -118,7 +126,7 @@ hftool -t asr -i @ -o transcript.txt
 |----------|-------------|
 | [Text-to-Image](docs/text-to-image.md) | Z-Image, SDXL, FLUX — examples and parameters |
 | [Image-to-Image](docs/image-to-image.md) | Qwen Edit, FLUX.2 Klein, SDXL — multi-image, params |
-| [Text-to-Video](docs/text-to-video.md) | LTX-2, HunyuanVideo, I2V — examples and parameters |
+| [Text-to-Video](docs/text-to-video.md) | HunyuanVideo, Wan 2.2, I2V — examples and parameters |
 | [Text-to-Speech](docs/text-to-speech.md) | Kokoro, Chatterbox, Bark — voice cloning guide |
 | [Voiceover Pipeline](docs/voiceover.md) | Auto-voiceover, re-voice, manual script, Docker workflow |
 | [Speech-to-Text](docs/speech-to-text.md) | Whisper transcription with timestamps and SRT |

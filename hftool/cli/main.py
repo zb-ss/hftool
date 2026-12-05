@@ -15,14 +15,54 @@ import warnings
 import logging
 from typing import Optional
 
+from hftool.utils.placement_env import PLANNED_MULTI_GPU_ENV
+
 # Load .env file FIRST (before ROCm setup) so env vars can be configured there
 try:
     from dotenv import load_dotenv
-    # Load from current directory, then home directory
-    load_dotenv()  # .env in current directory
+    # Explicit path only: python-dotenv's own search depends on how the interpreter was started
+    # (a `-c` re-exec searches the working directory), so never let it look there.
     load_dotenv(os.path.expanduser("~/.hftool/.env"))  # ~/.hftool/.env
 except ImportError:
     pass  # python-dotenv not installed, skip
+
+
+def _first_dotenv_upward(start_dir: str) -> Optional[str]:
+    """First dotenv file walking up from start_dir, as python-dotenv's find_dotenv does (existence only)."""
+    current = os.path.abspath(start_dir)
+    while True:
+        candidate = os.path.join(current, ".env")
+        if os.path.isfile(candidate):
+            return candidate
+        parent = os.path.dirname(current)
+        if parent == current:
+            return None
+        current = parent
+
+
+def _warn_ignored_project_env() -> None:
+    """Warn once on stderr about dotenv files that are no longer read (existence checks only).
+
+    Covers the working directory and the file the old bare load_dotenv() found walking up from this
+    package (a source checkout root). Skipped for the GPU re-exec child (the parent already warned)
+    and for shell completion, which must print nothing.
+    """
+    if os.environ.get("HFTOOL_IN_DOCKER") or {"-q", "--quiet"} & set(sys.argv[1:]):
+        return
+    if os.environ.get("_HFTOOL_GPU_REEXEC") or os.environ.get("_HFTOOL_COMPLETE"):
+        return
+    home_env = os.path.abspath(os.path.expanduser("~/.hftool/.env"))
+    cwd_env = os.path.abspath(".env")
+    package_env = _first_dotenv_upward(os.path.dirname(os.path.abspath(__file__)))
+    paths = list(dict.fromkeys(p for p in (cwd_env, package_env) if p and p != home_env and os.path.isfile(p)))
+    if not paths:
+        return
+    where = ["in the current directory" if p == cwd_env else f"at {p}" for p in paths]
+    print(f"hftool: ignoring .env {', '.join(where)} (not read); "
+          "put settings in ~/.hftool/.env instead.", file=sys.stderr)
+
+
+_warn_ignored_project_env()
 
 # =============================================================================
 # Warning and Logging Configuration
@@ -130,6 +170,33 @@ os.environ.setdefault("MIOPEN_LOG_LEVEL", "4")  # 4 = errors only
 # This is skipped in Docker (HFTOOL_IN_DOCKER=1) because Docker controls GPU
 # visibility through device passthrough.
 
+# The command line as typed: _extract_extra_args() trims sys.argv later, but a re-exec must keep every argument.
+_ORIGINAL_ARGV = list(sys.argv)
+
+
+def _gpu_value_from_args(args, environ) -> Optional[str]:
+    """The GPU selection from --gpu, --gpu=, -g or HFTOOL_GPU, read before click parses argv."""
+    for i, arg in enumerate(args):
+        if arg in ("--gpu", "-g") and i + 1 < len(args):
+            return args[i + 1]
+        if arg.startswith("--gpu="):
+            return arg.split("=", 1)[1]
+    return environ.get("HFTOOL_GPU") or None
+
+
+# Drops the working directory from sys.path before importing, so a package planted there cannot shadow hftool.
+# Only an entry that is the working directory is removed: under PYTHONSAFEPATH sys.path[0] is a real entry.
+_REEXEC_BOOTSTRAP = (
+    "import os, sys; sys.path[:1] = [] if sys.path and sys.path[0] in ('', os.getcwd()) else sys.path[:1]; "
+    "sys.argv[0] = 'hftool'; from hftool.cli import main; main()"
+)
+
+
+def _reexec_command(args) -> list:
+    """Interpreter command line that re-runs the CLI without the working directory on sys.path."""
+    return [sys.executable, "-c", _REEXEC_BOOTSTRAP, *args]
+
+
 def _gpu_reexec_if_needed():
     """Check for --gpu argument and re-exec with GPU env vars if needed."""
     # Skip in Docker - Docker handles GPU visibility
@@ -140,16 +207,8 @@ def _gpu_reexec_if_needed():
     if os.environ.get("_HFTOOL_GPU_REEXEC"):
         return
 
-    # Parse --gpu from sys.argv (before click parses it)
-    gpu_value = None
-    args = sys.argv[1:]
-    for i, arg in enumerate(args):
-        if arg == "--gpu" and i + 1 < len(args):
-            gpu_value = args[i + 1]
-            break
-        elif arg.startswith("--gpu="):
-            gpu_value = arg.split("=", 1)[1]
-            break
+    args = _ORIGINAL_ARGV[1:]
+    gpu_value = _gpu_value_from_args(args, os.environ)
 
     if not gpu_value:
         return
@@ -157,7 +216,7 @@ def _gpu_reexec_if_needed():
     if gpu_value == "all":
         os.environ["HFTOOL_MULTI_GPU"] = "1"
         os.environ["_HFTOOL_GPU_REEXEC"] = "1"
-        os.execv(sys.executable, [sys.executable, "-m", "hftool"] + sys.argv[1:])
+        os.execv(sys.executable, _reexec_command(args))
 
     # Determine the platform without importing torch. Device visibility must
     # be finalized before anything imports it.
@@ -188,7 +247,7 @@ def _gpu_reexec_if_needed():
             gpu_indices = plan.indices
             cpu_offload = plan.cpu_offload
             multi_gpu = plan.multi_gpu
-        except Exception:
+        except (ImportError, OSError, ValueError):
             return
     else:
         try:
@@ -214,6 +273,9 @@ def _gpu_reexec_if_needed():
 
     # Shard only when asked for several GPUs, or when auto placement needs it.
     if multi_gpu:
+        if gpu_value == "auto" and "HFTOOL_MULTI_GPU" not in os.environ:
+            # The planner chose sharding; a value the user exported stays theirs.
+            os.environ[PLANNED_MULTI_GPU_ENV] = "1"
         os.environ["HFTOOL_MULTI_GPU"] = "1"
     if cpu_offload:
         os.environ.setdefault("HFTOOL_CPU_OFFLOAD", "1")
@@ -221,12 +283,9 @@ def _gpu_reexec_if_needed():
         os.environ["HFTOOL_AUTO_PLACEMENT"] = "1"
 
     os.environ["_HFTOOL_GPU_REEXEC"] = "1"
-    os.execv(sys.executable, [sys.executable, "-m", "hftool"] + sys.argv[1:])
+    os.execv(sys.executable, _reexec_command(args))
 
-# Run the re-exec check immediately
-_gpu_reexec_if_needed()
-
-import click  # noqa: E402 - GPU visibility must be set before downstream imports
+import click  # noqa: E402 - kept after the GPU helpers so they stay import-light
 
 # Import shell completion functions
 from hftool.core.completion import (  # noqa: E402
@@ -263,26 +322,62 @@ def _extract_extra_args():
 _EXTRA_ARGS_CACHE = _extract_extra_args()
 
 
-@click.group(invoke_without_command=True)
-@click.option("--task", "-t", default=None, shell_complete=complete_tasks, help="Task to perform (e.g., text-to-image, tts, asr)")
-@click.option("--model", "-m", default=None, shell_complete=complete_models, help="Model name or path (uses task default if not specified)")
-@click.option("--input", "-i", "input_data", default=None, shell_complete=complete_input, help="Input data (text, file path, @ reference, @? for interactive, @*.ext for glob)")
+class _GpuReexecGroup(click.Group):
+    """The hftool entry point: applies the GPU selection (re-exec) when run, never when imported."""
+
+    def main(self, args=None, **kwargs):
+        if args is None:  # a real command line; programmatic callers (tests, runners) pass args
+            _gpu_reexec_if_needed()
+        return super().main(args, **kwargs)
+
+
+@click.group(cls=_GpuReexecGroup, invoke_without_command=True)
+@click.option(
+    "--task", "-t", default=None, shell_complete=complete_tasks,
+    help="Task to perform (e.g., text-to-image, tts, asr)",
+)
+@click.option(
+    "--model", "-m", default=None, shell_complete=complete_models,
+    help="Model name or path (uses task default if not specified)",
+)
+@click.option(
+    "--input", "-i", "input_data", default=None, shell_complete=complete_input,
+    help="Input data (text, file path, @ reference, @? for interactive, @*.ext for glob)",
+)
 @click.option("--output-file", "-o", default=None, help="Output file path (auto-generated if omitted)")
-@click.option("--device", "-d", default="auto", shell_complete=complete_devices, help="Device to use (auto, cuda, mps, cpu)")
-@click.option("--gpu", "-g", default=None, envvar="HFTOOL_GPU", help="GPU(s) to use: 'auto' (smart default), 'all', '0', '1', '0,1' (multi-GPU)")
+@click.option(
+    "--device", "-d", default="auto", shell_complete=complete_devices,
+    help="Device to use (auto, cuda, mps, cpu)",
+)
+@click.option(
+    "--gpu", "-g", default=None, envvar="HFTOOL_GPU",
+    help="GPU(s) to use: 'auto' (smart default), 'all', '0', '1', '0,1' (multi-GPU)",
+)
 @click.option("--dtype", default=None, shell_complete=complete_dtypes, help="Data type (bfloat16, float16, float32)")
 @click.option("--seed", type=int, default=None, help="Random seed for reproducible generation")
 @click.option("--interactive", is_flag=True, help="Interactive mode for complex inputs (JSON builder)")
-@click.option("-I", "--interactive-wizard", "wizard", is_flag=True, help="Full interactive wizard (select task, model, input, etc.)")
-@click.option("--dry-run", is_flag=True, help="Preview operation without executing (shows model info, VRAM estimate, parameters)")
+@click.option(
+    "-I", "--interactive-wizard", "wizard", is_flag=True,
+    help="Full interactive wizard (select task, model, input, etc.)",
+)
+@click.option(
+    "--dry-run", is_flag=True,
+    help="Preview operation without executing (shows model info, VRAM estimate, parameters)",
+)
 @click.option("--batch", default=None, help="Batch mode: process multiple inputs from file or directory")
 @click.option("--batch-json", default=None, help="Batch mode: process inputs from JSON array file")
 @click.option("--batch-output-dir", default=None, help="Output directory for batch processing")
-@click.option("--open/--no-open", default=None, help="Open output file with default application (auto-detected by default)")
+@click.option(
+    "--open/--no-open", default=None,
+    help="Open output file with default application (auto-detected by default)",
+)
 @click.option("--list-tasks", is_flag=True, help="List all available tasks")
 @click.option("--quiet", "-q", is_flag=True, help="Quiet mode (only output file path)")
 @click.option("--json", "output_json", is_flag=True, help="Output result as JSON")
-@click.option("--embed-metadata/--no-embed-metadata", default=True, help="Embed generation metadata in output files (default: enabled)")
+@click.option(
+    "--embed-metadata/--no-embed-metadata", default=True,
+    help="Embed generation metadata in output files (default: enabled)",
+)
 @click.option("--verbose", "-v", is_flag=True, help="Verbose output")
 @click.pass_context
 def main(
@@ -500,6 +595,7 @@ from hftool.cli.commands.tools import (  # noqa: E402
 )
 from hftool.cli.commands.voiceover import voiceover_command  # noqa: E402
 from hftool.cli.commands.tui import tui_command  # noqa: E402
+from hftool.cli.commands.env import env_command  # noqa: E402
 
 main.add_command(setup_command)
 main.add_command(run_command)
@@ -515,6 +611,7 @@ main.add_command(completion_command)
 main.add_command(doctor_command)
 main.add_command(voiceover_command)
 main.add_command(tui_command)
+main.add_command(env_command)
 
 
 if __name__ == "__main__":
