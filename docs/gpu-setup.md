@@ -257,8 +257,10 @@ hftool -t t2i -m sdxl-turbo -i "A cat" -o cat.png  # 8GB friendly
 | text-to-image | FLUX.2 Klein 4B | 13 GB minimum |
 | text-to-image | Z-Image Turbo | 16 GB minimum |
 | text-to-image | Qwen Image 2512 | 24 GB minimum; offload/sharding may be needed |
-| text-to-video | LTX-2 | 16GB |
-| text-to-video | HunyuanVideo | 40GB+ (multi-GPU) |
+| text-to-video | Wan 2.1 1.3B | 17 GB minimum |
+| text-to-video | CogVideoX 5B | 24 GB minimum |
+| text-to-video | HunyuanVideo 1.5 | 38 GB minimum; spread over two GPUs or CPU offload |
+| text-to-video | LTX-2 (legacy) | 78 GB minimum; superseded by LTX-2.5, which is not in the catalog yet (licence-gated, too large for two 24 GB GPUs unquantized) |
 
 ---
 

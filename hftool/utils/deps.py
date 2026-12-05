@@ -126,10 +126,20 @@ def is_ffmpeg_available() -> bool:
     return shutil.which("ffmpeg") is not None
 
 
-# Pre-check common optional dependencies
-TORCH_AVAILABLE = is_available("torch")
-TRANSFORMERS_AVAILABLE = is_available("transformers")
-DIFFUSERS_AVAILABLE = is_available("diffusers")
-PIL_AVAILABLE = is_available("PIL")
-SOUNDFILE_AVAILABLE = is_available("soundfile")
-ACCELERATE_AVAILABLE = is_available("accelerate")
+# Availability flags are resolved on first access: probing imports torch, diffusers and
+# transformers, which the lightweight launcher paths (for example Docker) must not load.
+_AVAILABILITY_FLAGS = {
+    "TORCH_AVAILABLE": "torch",
+    "TRANSFORMERS_AVAILABLE": "transformers",
+    "DIFFUSERS_AVAILABLE": "diffusers",
+    "PIL_AVAILABLE": "PIL",
+    "SOUNDFILE_AVAILABLE": "soundfile",
+    "ACCELERATE_AVAILABLE": "accelerate",
+}
+
+
+def __getattr__(name: str) -> bool:
+    package = _AVAILABILITY_FLAGS.get(name)
+    if package is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    return is_available(package)

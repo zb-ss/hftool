@@ -169,6 +169,40 @@ def generate_output_filename(
     return str(output_path)
 
 
+def _make_item_runner(resolved_task, task_config, model_info, model_to_load, device, dtype, filtered_kwargs):
+    """Return ``run(input_path, output_path)``; the task handler is created once and reused."""
+    from hftool.core.executor import build_model_runtime_kwargs, create_task_handler
+
+    if model_info and model_info.environment:
+        from hftool.core.environments import run_task_in_environment
+        load_kwargs, infer_kwargs = build_model_runtime_kwargs(model_info, None)
+
+        def run_in_environment(input_path, output_path):
+            return run_task_in_environment(
+                model_info.environment,
+                task_name=resolved_task,
+                model=model_to_load,
+                input_data=input_path,
+                output_path=output_path,
+                device=device,
+                dtype=dtype,
+                load_kwargs=load_kwargs,
+                infer_kwargs=infer_kwargs,
+                extra_kwargs=filtered_kwargs,
+            )
+
+        return run_in_environment
+
+    task_handler = create_task_handler(resolved_task, task_config, device, dtype)
+
+    def run_in_process(input_path, output_path):
+        return task_handler.execute(
+            model=model_to_load, input_data=input_path, output_path=output_path, **filtered_kwargs
+        )
+
+    return run_in_process
+
+
 def process_batch(
     task: str,
     inputs: List[str],
@@ -240,26 +274,11 @@ def process_batch(
     if verbose:
         click.echo(f"Loading model: {model_to_load}")
     
-    if resolved_task == "text-to-image":
-        from hftool.tasks.text_to_image import create_task
-        task_handler = create_task(device=device, dtype=dtype)
-    elif resolved_task == "image-to-image":
-        from hftool.tasks.image_to_image import create_task
-        task_handler = create_task(device=device, dtype=dtype)
-    elif resolved_task in ("text-to-video", "image-to-video"):
-        from hftool.tasks.text_to_video import create_task
-        mode = task_config.config.get("mode", "t2v")
-        task_handler = create_task(device=device, dtype=dtype, mode=mode)
-    elif resolved_task == "text-to-speech":
-        from hftool.tasks.text_to_speech import create_task
-        task_handler = create_task(device=device, dtype=dtype)
-    elif resolved_task == "automatic-speech-recognition":
-        from hftool.tasks.speech_to_text import create_task
-        task_handler = create_task(device=device, dtype=dtype)
-    else:
-        from hftool.tasks.transformers_generic import create_task
-        task_handler = create_task(task_name=resolved_task, device=device, dtype=dtype)
-    
+    filtered_kwargs = {k: v for k, v in extra_kwargs.items() if not k.startswith("_")}
+    run_one = _make_item_runner(
+        resolved_task, task_config, model_info, model_to_load, device, dtype, filtered_kwargs
+    )
+
     # Process inputs
     results = []
     success_count = 0
@@ -282,15 +301,8 @@ def process_batch(
         start_time = time.time()
         
         try:
-            # Execute task (filter out internal keys starting with _)
-            filtered_kwargs = {k: v for k, v in extra_kwargs.items() if not k.startswith("_")}
-            result = task_handler.execute(
-                model=model_to_load,
-                input_data=input_path,
-                output_path=output_path,
-                **filtered_kwargs
-            )
-            
+            result = run_one(input_path, output_path)
+
             exec_time = time.time() - start_time
             
             if verbose:

@@ -29,9 +29,11 @@ install or replace host ROCm userspace or gaming drivers.
 | Image-to-Image | Qwen Image Edit | 24 GB minimum | Offload/sharding may be needed |
 | Image-to-Image | FLUX.2 Klein 9B | 29 GB minimum | Gated, non-commercial |
 | Image-to-Image | SDXL Refiner | ~8-10 GB | Fast, lower VRAM |
-| Text-to-Video | LTX-2 | ~40 GB | Use `--gpu all` for multi-GPU |
-| Text-to-Video | HunyuanVideo 480p | ~20-24 GB | Use CPU offload |
-| Text-to-Video | HunyuanVideo 720p | ~30-40 GB | Requires multi-GPU |
+| Text-to-Video | Wan 2.1 1.3B | 17 GB minimum | Fits one 24 GB GPU |
+| Text-to-Video | CogVideoX 5B | 24 GB minimum | Fits one 24 GB GPU |
+| Text-to-Video | Wan 2.2 TI2V 5B | 26 GB minimum | Spread over two GPUs or CPU offload |
+| Text-to-Video | HunyuanVideo 1.5 (480p/720p) | 38 GB minimum | Spread over two GPUs or CPU offload |
+| Text-to-Video | LTX-2 (legacy) | 78 GB minimum | Superseded by LTX-2.5, which is not in the catalog yet (licence-gated, too large for two 24 GB GPUs unquantized) |
 | Text-to-Speech | Kokoro (default) | <1 GB | Runs on CPU |
 | Text-to-Speech | Chatterbox | ~4-6 GB | Voice cloning |
 | Text-to-Speech | Bark | ~2-4 GB | Legacy |
@@ -57,7 +59,7 @@ pip uninstall torch torchvision torchaudio -y
 pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/rocm10.0
 ```
 
-**Step 2:** Add ROCm configuration to your `.env` file (`~/.hftool/.env` or project directory):
+**Step 2:** Add ROCm configuration to your `~/.hftool/.env` file (the only `.env` hftool reads):
 
 ```bash
 # Use Ollama's bundled ROCm libraries
@@ -121,6 +123,8 @@ hftool doctor
 | `--gpu 0,1` | Use multiple specific GPUs |
 | `--gpu all` | Use all GPUs with model parallelism (distributes model across GPUs) |
 
+**Video placement is automatic.** `--gpu all` is no longer required for video models: hftool uses one GPU when the model fits (the one without a display first), spreads it over all discrete GPUs when it only fits their combined free VRAM, and otherwise uses model CPU offload. Explicit `--gpu N`, `--gpu all`, `HFTOOL_MULTI_GPU` and `HFTOOL_CPU_OFFLOAD` still override this. With `--gpu N` and a model too large for that GPU, model CPU offload is used on it. Before CPU offload, hftool checks system RAM and refuses runs that would fill swap (see [Text-to-Video](text-to-video.md#system-ram-check)).
+
 **How `--gpu all` works:**
 
 When you select `--gpu all`, hftool uses `device_map="balanced"` to automatically distribute model layers across all available GPUs. This is essential for large models that don't fit in a single GPU's VRAM. The centralized multi-GPU logic in `hftool/core/device.py` ensures consistent behavior across all task types (text-to-image, text-to-video, image-to-image, etc.).
@@ -134,8 +138,9 @@ hftool -t t2v -i "A cat running" -o cat.mp4 --gpu auto
 # Use specific GPU
 hftool -t t2v -i "A cat running" -o cat.mp4 --gpu 1
 
-# Use all GPUs for large models like LTX-2 or HunyuanVideo
-hftool -t t2v -m ltx2 -i "A cat running" -o cat.mp4 --gpu all
+# Spread a large model such as HunyuanVideo over all GPUs
+# (not required: placement is automatic and picks this when the model needs it)
+hftool -t t2v -m hunyuanvideo-1.5-480p -i "A cat running" -o cat.mp4 --gpu all
 
 # Docker with specific GPU
 hftool docker run --gpu 1 -- -t t2v -i "A cat" -o cat.mp4
@@ -144,7 +149,7 @@ hftool docker run --gpu 1 -- -t t2v -i "A cat" -o cat.mp4
 HFTOOL_GPU=1 hftool -t t2v -i "A cat" -o cat.mp4
 
 # Force multi-GPU mode via environment variable
-HFTOOL_MULTI_GPU=1 hftool -t t2v -m ltx2 -i "A cat" -o cat.mp4
+HFTOOL_MULTI_GPU=1 hftool -t t2v -m hunyuanvideo-1.5-480p -i "A cat" -o cat.mp4
 ```
 
 **Interactive Mode:** When using `hftool -I`, the wizard will show GPU selection with display detection for multi-GPU systems.

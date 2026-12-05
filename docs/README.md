@@ -27,7 +27,7 @@
 |----------|-------------|
 | [Text-to-Image](text-to-image.md) | Z-Image, SDXL, FLUX — examples and parameters |
 | [Image-to-Image](image-to-image.md) | Qwen Edit, FLUX.2 Klein, SDXL — multi-image, params |
-| [Text-to-Video](text-to-video.md) | LTX-2, HunyuanVideo, I2V — examples and parameters |
+| [Text-to-Video](text-to-video.md) | HunyuanVideo, Wan 2.2, CogVideoX, I2V — examples and parameters |
 | [Text-to-Speech](text-to-speech.md) | Kokoro, Chatterbox, Bark — voice cloning guide |
 | [Voiceover Pipeline](voiceover.md) | Auto-voiceover, re-voice, manual script, Docker workflow |
 | [Speech-to-Text](speech-to-text.md) | Whisper transcription with timestamps and SRT |
@@ -35,7 +35,7 @@
 
 ## Quick Links
 
-- [.env.example](../.env.example) — Copy this to `.env` for your settings
+- [.env.example](../.env.example) — Copy this to `~/.hftool/.env` for your settings (the only `.env` hftool reads)
 - `hftool doctor` — Check your system setup
 - `hftool -I` — Full interactive wizard
 - `hftool --help` — CLI usage

@@ -7,9 +7,12 @@ Handles downloading models from HuggingFace Hub with:
 - Model caching and verification
 """
 
+import contextlib
+import functools
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Optional, Callable, List, Dict
 
@@ -35,12 +38,60 @@ def _record_revision(model_path: Path, revision: Optional[str]) -> None:
         (model_path / _REVISION_MARKER).write_text(f"{revision}\n", encoding="utf-8")
 
 
+def get_installed_revision(repo_id: str) -> Optional[str]:
+    """Return the commit recorded for a downloaded model, or None when unknown."""
+    try:
+        text = (get_model_path(repo_id) / _REVISION_MARKER).read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return text or None
+
+
+def _resolve_head_revision(repo_id: str, token: Optional[str]) -> Optional[str]:
+    """Best effort lookup of the upstream head commit; any failure yields None."""
+    try:
+        from huggingface_hub import HfApi
+
+        return HfApi(token=token).model_info(repo_id).sha
+    except Exception:  # noqa: BLE001 - Hub, network and auth errors must not block a download
+        return None
+
+
+_warned_project_models_dir = False
+
+
+def _warn_project_models_dir_once() -> None:
+    """Print the ignored project ``models_dir`` warning once per process."""
+    global _warned_project_models_dir
+    if _warned_project_models_dir:
+        return
+    _warned_project_models_dir = True
+    print("Warning: ignoring models_dir from the project config; set it in the user config.", file=sys.stderr)
+
+
+def _configured_models_dir() -> Optional[Path]:
+    """The ``models_dir`` setting from the config file, if any."""
+    from hftool.core.config import Config
+
+    config = Config.get()
+    # user_only: a project-level config must not choose the directory that is read and cleaned.
+    config_dir = config.get_value("models_dir", default=None, env_var="HFTOOL_MODELS_DIR", user_only=True)
+    if os.environ.get("HFTOOL_MODELS_DIR") is None:
+        project_dir = config.get_value("models_dir", default=None)
+        if project_dir and project_dir != config_dir:
+            _warn_project_models_dir_once()
+    if isinstance(config_dir, str) and config_dir.strip():
+        return Path(config_dir).expanduser().resolve()
+    return None
+
+
 def get_models_dir() -> Path:
     """Get the models directory path.
     
     Priority:
     1. HFTOOL_MODELS_DIR environment variable
-    2. ~/.hftool/models/
+    2. ``models_dir`` from the config file
+    3. ~/.hftool/models/
     
     Returns:
         Path to models directory
@@ -48,8 +99,8 @@ def get_models_dir() -> Path:
     env_dir = os.environ.get("HFTOOL_MODELS_DIR")
     if env_dir:
         return Path(env_dir).expanduser().resolve()
-    
-    return Path.home() / ".hftool" / "models"
+
+    return _configured_models_dir() or Path.home() / ".hftool" / "models"
 
 
 def get_model_path(repo_id: str) -> Path:
@@ -180,6 +231,101 @@ def get_hf_token() -> Optional[str]:
     return None
 
 
+def _directory_bytes(path: Path) -> int:
+    """Return the bytes on disk under *path*, including in-flight .incomplete files."""
+    total = 0
+    stack = [str(path)]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(entry.path)
+                        elif entry.is_file(follow_symlinks=False):
+                            total += entry.stat(follow_symlinks=False).st_size
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return total
+
+
+def _safe_progress_call(callback: Callable[[int, int], None], current: int, total: int) -> None:
+    """Invoke a progress callback, swallowing any error it raises."""
+    try:
+        callback(current, total)
+    except Exception:
+        pass
+
+
+def _poll_download_progress(
+    model_path: Path,
+    total: int,
+    callback: Callable[[int, int], None],
+    stop: threading.Event,
+) -> None:
+    """Report on-disk size of *model_path* until *stop* is set."""
+    from hftool.core.config import get_runtime_setting
+    from hftool.core.models import get_catalog_runtime_config
+
+    try:
+        interval = float(get_runtime_setting("download", "progress_poll_seconds"))
+    except (TypeError, ValueError):
+        interval = float(get_catalog_runtime_config("download")["progress_poll_seconds"])
+    interval = max(interval, 0.001)
+
+    last = 0
+    while not stop.wait(interval):
+        current = max(_directory_bytes(model_path), last)
+        if total > 0:
+            current = min(current, total)
+        last = current
+        _safe_progress_call(callback, current, total)
+
+
+def _gated_access_error(repo_id: str) -> RuntimeError:
+    """The error shown when a model needs a license acceptance or an access token."""
+    return RuntimeError(
+        f"Access denied to gated model: {repo_id}\n\n"
+        f"This model requires accepting the license agreement and authentication.\n\n"
+        f"To fix this:\n"
+        f"  1. Visit https://huggingface.co/{repo_id} and accept the license terms\n"
+        f"  2. Create an access token at https://huggingface.co/settings/tokens\n"
+        f"  3. Run: huggingface-cli login\n"
+        f"     Or set: export HF_TOKEN=your_token_here\n"
+    )
+
+
+@contextlib.contextmanager
+def _progress_polling(model_path: Path, expected_bytes: Optional[int], callback: Optional[Callable[[int, int], None]]):
+    """Report the on-disk size from a background thread while the body runs (no-op without a callback)."""
+    if callback is None:
+        yield
+        return
+    stop = threading.Event()
+    poller = threading.Thread(
+        target=_poll_download_progress, args=(model_path, expected_bytes or 0, callback, stop), daemon=True
+    )
+    poller.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        poller.join()
+
+
+def _report_final_progress(
+    model_path: Path, expected_bytes: Optional[int], callback: Optional[Callable[[int, int], None]]
+) -> None:
+    """Send the closing progress update once a download has finished."""
+    if callback is None:
+        return
+    total = expected_bytes or 0
+    _safe_progress_call(callback, total if total > 0 else _directory_bytes(model_path), total)
+
+
 def download_model(
     repo_id: str,
     revision: Optional[str] = None,
@@ -187,6 +333,7 @@ def download_model(
     force: bool = False,
     resume: bool = True,
     progress_callback: Optional[Callable[[int, int], None]] = None,
+    expected_bytes: Optional[int] = None,
 ) -> Path:
     """Download a model from HuggingFace Hub.
 
@@ -197,6 +344,7 @@ def download_model(
         force: Re-download even if already exists
         resume: Resume partial downloads (default: True)
         progress_callback: Optional callback for progress updates (current, total)
+        expected_bytes: Expected download size in bytes (reported as total; 0 if unknown)
 
     Returns:
         Path to downloaded model
@@ -241,34 +389,31 @@ def download_model(
     # Get authentication token for gated models
     token = get_hf_token()
 
+    # Pin unversioned downloads to the head commit so the installed revision is exact.
+    revision = revision or _resolve_head_revision(repo_id, token)
+
     try:
         # Download with huggingface_hub
         # resume_download is enabled by default in huggingface_hub
-        downloaded_path = snapshot_download(
-            repo_id=repo_id,
-            revision=revision,
-            local_dir=str(model_path),
-            ignore_patterns=patterns if patterns else None,
-            resume_download=resume,  # Enable resume capability
-            token=token,  # Pass token for gated models
-        )
+        with _progress_polling(model_path, expected_bytes, progress_callback):
+            downloaded_path = snapshot_download(
+                repo_id=repo_id,
+                revision=revision,
+                local_dir=str(model_path),
+                ignore_patterns=patterns if patterns else None,
+                resume_download=resume,  # Enable resume capability
+                token=token,  # Pass token for gated models
+            )
     except Exception as e:
         error_str = str(e).lower()
         # Check for gated model access errors
         if any(x in error_str for x in ["gated", "access", "401", "403", "forbidden", "unauthorized"]):
-            raise RuntimeError(
-                f"Access denied to gated model: {repo_id}\n\n"
-                f"This model requires accepting the license agreement and authentication.\n\n"
-                f"To fix this:\n"
-                f"  1. Visit https://huggingface.co/{repo_id} and accept the license terms\n"
-                f"  2. Create an access token at https://huggingface.co/settings/tokens\n"
-                f"  3. Run: huggingface-cli login\n"
-                f"     Or set: export HF_TOKEN=your_token_here\n"
-            ) from e
+            raise _gated_access_error(repo_id) from e
         raise
 
     resolved_path = Path(downloaded_path)
     _record_revision(resolved_path, revision)
+    _report_final_progress(model_path, expected_bytes, progress_callback)
     return resolved_path
 
 
@@ -764,6 +909,13 @@ def ensure_model_file_available(
     )
 
 
+def _download_quietly(fetch, repo_id: str, revision: Optional[str], force: bool, size_gb: float, callback) -> Path:
+    """Download with byte-count progress reported to ``callback`` and nothing printed (used by the TUI)."""
+    if not force and is_model_downloaded(repo_id, revision):
+        return get_model_path(repo_id)
+    return fetch(progress_callback=callback, expected_bytes=int(size_gb * 1024 ** 3))
+
+
 def download_model_with_progress(
     repo_id: str,
     size_gb: float,
@@ -772,6 +924,7 @@ def download_model_with_progress(
     force: bool = False,
     resume: bool = True,
     pip_dependencies: Optional[List[str]] = None,
+    progress_callback: Optional[Callable[[int, int], None]] = None,
 ) -> Path:
     """Download a model with progress display.
     
@@ -783,6 +936,8 @@ def download_model_with_progress(
         force: Re-download even if already exists
         resume: Resume partial downloads (default: True)
         pip_dependencies: Additional pip packages to install
+        progress_callback: If given, report (current_bytes, total_bytes) to it
+            and skip all console output (used by the TUI)
     
     Returns:
         Path to downloaded model
@@ -793,7 +948,13 @@ def download_model_with_progress(
             raise RuntimeError(
                 f"Failed to install required dependencies for {repo_id}: {', '.join(pip_dependencies)}"
             )
-    
+
+    fetch = functools.partial(
+        download_model, repo_id=repo_id, revision=revision, ignore_patterns=ignore_patterns, force=force, resume=resume
+    )
+    if progress_callback is not None:
+        return _download_quietly(fetch, repo_id, revision, force, size_gb, progress_callback)
+
     # Check if already downloaded
     if not force and is_model_downloaded(repo_id, revision):
         click.echo(f"Model already downloaded: {repo_id}")
@@ -815,7 +976,9 @@ def download_model_with_progress(
     try:
         # Try to use rich for better progress display
         try:
-            from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn, DownloadColumn, TimeRemainingColumn
+            from rich.progress import (
+                BarColumn, DownloadColumn, Progress, SpinnerColumn, TextColumn, TimeRemainingColumn,
+            )
             from rich.console import Console
             
             console = Console()
@@ -830,13 +993,7 @@ def download_model_with_progress(
             ) as progress:
                 task = progress.add_task(f"Downloading {repo_id}...", total=None)
                 
-                path = download_model(
-                    repo_id=repo_id,
-                    revision=revision,
-                    ignore_patterns=ignore_patterns,
-                    force=force,
-                    resume=resume,
-                )
+                path = fetch()
                 
                 progress.update(task, completed=True)
             
@@ -850,13 +1007,7 @@ def download_model_with_progress(
             else:
                 click.echo("Downloading (this may take a while)...")
             
-            path = download_model(
-                repo_id=repo_id,
-                revision=revision,
-                ignore_patterns=ignore_patterns,
-                force=force,
-                resume=resume,
-            )
+            path = fetch()
             click.echo(f"Download complete: {path}")
             return path
             
@@ -952,6 +1103,17 @@ def prompt_download(
         return None
 
 
+def _configured_auto_download(auto_download: bool) -> bool:
+    """Environment first, then the user config's ``[defaults] auto_download``, else the argument.
+
+    user_only: a project config must not switch off the download confirmation.
+    """
+    from hftool.core.config import Config
+
+    configured = Config.get().get_value("auto_download", default=None, user_only=True)
+    return configured if isinstance(configured, bool) else auto_download
+
+
 def ensure_model_available(
     repo_id: str,
     size_gb: float,
@@ -962,6 +1124,7 @@ def ensure_model_available(
     gated: bool = False,
     revision: Optional[str] = None,
     ignore_patterns: Optional[List[str]] = None,
+    progress_callback: Optional[Callable[[int, int], None]] = None,
 ) -> Path:
     """Ensure a model is available, prompting to download if needed.
 
@@ -991,12 +1154,7 @@ def ensure_model_available(
                 )
         return get_model_path(repo_id)
 
-    # Check environment variable for auto-download behavior
-    auto_env = os.environ.get("HFTOOL_AUTO_DOWNLOAD", "").lower()
-    if auto_env in ("1", "true", "yes"):
-        auto_download = True
-    elif auto_env in ("0", "false", "no"):
-        auto_download = False
+    auto_download = _configured_auto_download(auto_download)
 
     # For gated models with auto-download, check for token first
     if auto_download and gated:
@@ -1015,6 +1173,7 @@ def ensure_model_available(
             revision=revision,
             ignore_patterns=ignore_patterns,
             pip_dependencies=pip_dependencies,
+            progress_callback=progress_callback,
         )
 
     # Interactive prompt

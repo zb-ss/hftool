@@ -11,6 +11,74 @@ Use `hftool tui` for the primary model-browsing experience. It separates catalog
 status (`default`, `recommended`, `legacy`) from local download status and shows
 the intended use, license, and runtime requirements before generation.
 
+## Find Models on the Hugging Face Hub
+
+Press `f` on the TUI home screen to search the live Hub. Filter by task,
+licence, maximum size, and whether the model fits your available VRAM. The
+results table shows size, estimated VRAM, fit and licence while a loading
+indicator runs; an error is shown if the Hub cannot be reached.
+
+Press `i` to install a result. The task is inferred from the Hub pipeline tag
+or you choose it. The model is downloaded with a progress bar and then
+appears in that task's model table and in the model browser. Hub models are
+**unverified**: they are not part of the tested catalog, so they may fail to
+load or need extra options. Installed Hub models are recorded (with the pinned
+revision) in `<config dir>/custom-models.json`; weights live in the normal
+models directory.
+
+When a Hub model is installed, alternative weight formats and framework
+exports (ONNX, GGUF, TensorFlow, Flax, OpenVINO, Core ML and similar) are
+skipped. Pickle weight files (`.bin`, `.pt`, `.pth`, `.ckpt`, `.pkl`) are
+skipped when the repository has safetensors weights. A repository without
+safetensors weights is refused unless **Allow pickle weights (unsafe)** is
+switched on in the Find screen, because pickle files can run code when they
+are loaded. The patterns are configurable; see
+[configuration.md](configuration.md#docker-hub-and-download-sections).
+
+## Update Models
+
+In the model browser (`m`), press `u` to check installed models for newer
+revisions. Each row shows `current`, `update available`, `unknown` or `error`.
+Press `a` on a row to apply an update after confirming. Catalog models target
+the revision pinned by the catalog; unpinned and Hub-installed models follow
+the upstream default branch. Press `x` to delete a model (a confirmation
+names the model first).
+
+## Isolated Environments
+
+Some models need package versions that conflict with the main image. Such a
+model declares an environment and runs inside its own virtual environment
+layered over the image's packages (the image's PyTorch build is shared), so
+the main image is never modified.
+
+Example: `ming-tts-0.5b` (text-to-speech) needs transformers 4.46 and
+diffusers 0.33.
+
+```bash
+hftool -t tts -m ming-tts-0.5b -i "Hello there" -o hello.wav
+```
+
+The first run builds the environment, which takes a few minutes and needs
+network access; later runs reuse it. Environments are stored under
+`<config dir>/envs`. Manage them with `hftool env list` and
+`hftool env remove <name>`; deleting `<config dir>/envs` frees the space and
+environments are rebuilt when next needed.
+
+An environment belongs to the Python installation that built it, so the Docker
+image and a native install each build their own under `<config dir>/envs`.
+`hftool env list` shows the same state from the host and from inside the
+container:
+
+- `ready`: matches the current catalog definition
+- `stale`: built for an older definition, or no longer in the catalog
+- `incomplete`: an interrupted build
+- `unknown`: built by an earlier version; it is checked the next time it is used
+
+`hftool env remove <name> --stale` removes only stale and incomplete
+directories. An environment built by another installation (for example a
+previous image) stays `ready`; remove it with `hftool env remove <name>` when
+it is no longer needed.
+
 ## List Available Models
 
 ```bash
@@ -135,7 +203,7 @@ HFTOOL_MODELS_DIR=/mnt/storage hftool -t t2i -i "A cat" -o cat.png
 
 **Using a `.env` file** (recommended):
 
-Create a `.env` file in your project directory or `~/.hftool/.env`:
+Create `~/.hftool/.env`:
 
 ```bash
 # .env
@@ -145,7 +213,8 @@ HFTOOL_AUTO_OPEN=0
 HFTOOL_DEBUG=0          # Set to 1 to show all warnings
 ```
 
-hftool automatically loads `.env` files on startup.
+hftool loads only `~/.hftool/.env` on startup. A `.env` in the current directory is never read; if one
+exists, hftool prints a one-line warning, so move its settings into `~/.hftool/.env`.
 
 ## Gated Models (Authentication Required)
 

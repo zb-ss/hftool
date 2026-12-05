@@ -1,13 +1,32 @@
 """Text-to-speech task handler.
 
-Supports Kokoro, Phonon, Chatterbox, Bark, and MMS-TTS.
+Supports Kokoro, Phonon, Ming, Chatterbox, Bark, and MMS-TTS.
 """
 
 import os
+import re
 import subprocess
 from typing import Any, Dict, Optional
 from hftool.tasks.base import BaseTask, TextInputMixin, consume_seed
 from hftool.io.output_handler import save_audio
+from hftool.utils.errors import HFToolError
+
+
+# Matches the Ming repo name only on name boundaries: the repo id, the catalog key, or a
+# models-dir / hub-cache directory ("org--Ming-3.0-tts-0.5B"), never e.g. "charming-tts".
+_MING_MODEL_RE = re.compile(r"(?:^|[\\/]|--)ming-(?:3\.0-)?tts(?:-[^\\/]*)?(?:$|[\\/])", re.IGNORECASE)
+
+
+# Checked in order against the lower-cased model name or path; the first match decides the model type.
+_MODEL_TYPE_PATTERNS = (
+    ("kokoro", re.compile("kokoro")),
+    ("phonon", re.compile("phonon")),
+    ("ming", _MING_MODEL_RE),
+    ("chatterbox", re.compile("chatterbox")),
+    ("mms-tts", re.compile("mms-tts")),
+    ("bark", re.compile("bark")),
+    ("glmtts", re.compile("glm-tts")),
+)
 
 
 class TextToSpeechTask(TextInputMixin, BaseTask):
@@ -16,6 +35,7 @@ class TextToSpeechTask(TextInputMixin, BaseTask):
     Supported models:
     - Kokoro (hexgrad/Kokoro-82M) - default, lightweight, CPU-capable
     - Phonon (gradium/phonon-31m-en) - small CPU TTS with a large voice catalog
+    - Ming-3.0-tts (inclusionAI/Ming-3.0-tts-0.5B) - runs in an isolated environment
     - Chatterbox (ResembleAI/chatterbox) - voice cloning, emotion control
     - Bark (suno/bark, suno/bark-small) - high quality
     - MMS-TTS (facebook/mms-tts-*) - lightweight, multilingual
@@ -28,6 +48,9 @@ class TextToSpeechTask(TextInputMixin, BaseTask):
         },
         "phonon": {
             "sample_rate": 24000,
+        },
+        "ming": {
+            "sample_rate": 44100,
         },
         "chatterbox": {
             "sample_rate": 24000,
@@ -76,28 +99,24 @@ class TextToSpeechTask(TextInputMixin, BaseTask):
     def _get_model_config(self, model: str) -> Dict[str, Any]:
         """Get default config for a specific model."""
         model_lower = model.lower()
-
+        if self._is_ming_model(model):
+            return self.MODEL_CONFIGS["ming"].copy()
         for key, config in self.MODEL_CONFIGS.items():
-            if key.lower() in model_lower:
+            if key != "ming" and key.lower() in model_lower:
                 return config.copy()
-
         return {"sample_rate": 24000}
+
+    @staticmethod
+    def _is_ming_model(model: str) -> bool:
+        """True only for the Ming repo id, catalog key or a path containing its directory."""
+        return bool(_MING_MODEL_RE.search(model))
 
     def _detect_model_type(self, model: str) -> str:
         """Detect model type from model name/path."""
         model_lower = model.lower()
-        if "kokoro" in model_lower:
-            return "kokoro"
-        if "phonon" in model_lower:
-            return "phonon"
-        if "chatterbox" in model_lower:
-            return "chatterbox"
-        if "mms-tts" in model_lower:
-            return "mms-tts"
-        if "bark" in model_lower:
-            return "bark"
-        if "glm-tts" in model_lower:
-            return "glmtts"
+        for model_type, pattern in _MODEL_TYPE_PATTERNS:
+            if pattern.search(model_lower):
+                return model_type
         return "transformers"
 
     def load_pipeline(self, model: str, **kwargs) -> Any:
@@ -125,13 +144,19 @@ class TextToSpeechTask(TextInputMixin, BaseTask):
         # Determine device
         device = self.device if self.device != "auto" else detect_device()
 
-        if self._model_type == "kokoro":
+        return self._load_by_type(self._model_type, model, device, **kwargs)
+
+    def _load_by_type(self, model_type: str, model: str, device: str, **kwargs) -> Any:
+        """Load the pipeline of an already detected model type."""
+        if model_type == "kokoro":
             return self._load_kokoro(device, **kwargs)
-        elif self._model_type == "phonon":
+        elif model_type == "phonon":
             return self._load_phonon(model, **kwargs)
-        elif self._model_type == "chatterbox":
+        elif model_type == "ming":
+            return self._load_ming(model, device, **kwargs)
+        elif model_type == "chatterbox":
             return self._load_chatterbox(device, **kwargs)
-        elif self._model_type == "glmtts":
+        elif model_type == "glmtts":
             return self._load_glmtts(model)
         else:
             return self._load_transformers(model, device, **kwargs)
@@ -188,6 +213,60 @@ class TextToSpeechTask(TextInputMixin, BaseTask):
         if model.startswith("hf://") or os.path.exists(model):
             return model
         return f"hf://{model}@{revision}" if revision else f"hf://{model}"
+
+    def _load_ming(self, model: str, device: str, **kwargs) -> Dict[str, Any]:
+        """Load Ming-3.0-tts through the upstream ``MingTTS`` class.
+
+        The upstream code is not a pip package: it is importable only inside the
+        isolated environment whose source path the worker puts on ``sys.path``,
+        so it is imported here and never at module import time.
+
+        Args:
+            model: Local checkpoint directory or Hub repo id.
+            device: Torch device string chosen by automatic placement (e.g. ``cuda:1``).
+            **kwargs: ``text_normalization`` enables upstream FST normalization
+                (needs ``pynini``; off by default).
+        """
+        try:
+            from ming_tts import MingTTS
+        except ImportError as exc:
+            raise HFToolError(
+                f"Ming TTS code is not available: {exc}",
+                suggestion="Run this model through its isolated environment (catalog "
+                           "environment 'ming-tts'); it cannot run in the main image.",
+            ) from exc
+
+        tts = MingTTS(
+            model,
+            device=device,
+            text_normalization=bool(kwargs.get("text_normalization", False)),
+        )
+        self._sample_rate = int(tts.sample_rate)
+        self._run_ming_istft_in_float32(tts)
+        return {"type": "ming", "model": tts}
+
+    @staticmethod
+    def _run_ming_istft_in_float32(tts: Any) -> None:
+        """Keep Ming's ISTFT head in float32, outside autocast.
+
+        Upstream casts the model to bfloat16 and decodes under bfloat16 autocast,
+        so the head multiplies a bfloat16 tensor by a complex number. Recent torch
+        builds have no GPU kernel for that complex bfloat16 product, so the head
+        runs in float32 with autocast disabled.
+        """
+        import torch
+
+        for module in tts.model.modules():
+            if not (hasattr(module, "istft") and hasattr(module, "out")):
+                continue
+            module.float()
+            original_forward = module.forward
+
+            def forward_in_float32(x, *args, _forward=original_forward, **kwargs):
+                with torch.autocast(device_type="cuda", enabled=False):
+                    return _forward(x.float(), *args, **kwargs)
+
+            module.forward = forward_in_float32
 
     def _load_chatterbox(self, device: str, **kwargs) -> Dict[str, Any]:
         """Load Chatterbox TTS model."""
@@ -285,6 +364,22 @@ class TextToSpeechTask(TextInputMixin, BaseTask):
         """Get default inference kwargs."""
         return {}
 
+    def _typed_runners(self) -> Dict[str, Any]:
+        """Inference method per pipeline ``type`` key of the dict pipelines."""
+        return {
+            "kokoro": self._run_kokoro,
+            "phonon": self._run_phonon,
+            "ming": self._run_ming,
+            "chatterbox": self._run_chatterbox,
+            "glmtts": self._run_glmtts,
+            "components": self._run_seedless_components,
+        }
+
+    def _run_seedless_components(self, pipeline: Dict[str, Any], text: str, **kwargs) -> Any:
+        """Run a components pipeline, which takes no seed."""
+        consume_seed(kwargs)
+        return self._run_components(pipeline, text, **kwargs)
+
     def run_inference(self, pipeline: Any, text: str, **kwargs) -> Any:
         """Run TTS inference.
 
@@ -301,18 +396,9 @@ class TextToSpeechTask(TextInputMixin, BaseTask):
             Audio data dict with 'audio' and 'sampling_rate' keys
         """
         if isinstance(pipeline, dict):
-            pipeline_type = pipeline.get("type", "")
-            if pipeline_type == "kokoro":
-                return self._run_kokoro(pipeline, text, **kwargs)
-            elif pipeline_type == "phonon":
-                return self._run_phonon(pipeline, text, **kwargs)
-            elif pipeline_type == "chatterbox":
-                return self._run_chatterbox(pipeline, text, **kwargs)
-            elif pipeline_type == "glmtts":
-                return self._run_glmtts(pipeline, text, **kwargs)
-            elif pipeline_type == "components":
-                consume_seed(kwargs)
-                return self._run_components(pipeline, text, **kwargs)
+            runner = self._typed_runners().get(pipeline.get("type", ""))
+            if runner is not None:
+                return runner(pipeline, text, **kwargs)
 
         # Standard transformers pipeline
         consume_seed(kwargs)
@@ -359,6 +445,41 @@ class TextToSpeechTask(TextInputMixin, BaseTask):
         }
         audio = tts.synth(text, **synth_kwargs)
         return {"audio": audio, "sampling_rate": tts.sample_rate}
+
+    def _run_ming(self, pipeline: Dict[str, Any], text: str, **kwargs) -> Dict[str, Any]:
+        """Run Ming-3.0-tts inference.
+
+        Recognised kwargs: ``ming_task`` (upstream task name, default ``IP``),
+        ``voice`` (built-in voice for ``IP``), ``language_id``, ``instruction``
+        (``FREEFORM``), ``style`` (``VOICE_DESIGN``), ``prompt_wav_path`` and
+        ``prompt_text`` (voice cloning with ``TTS``), ``cfg``, ``sigma`` and
+        ``temperature``. No reference voice is needed for the default task.
+        """
+        tts = pipeline["model"]
+        task = str(kwargs.get("ming_task") or "IP").upper()
+
+        controls = None
+        if task == "IP":
+            controls = {"ip": kwargs.get("voice") or "US_Emma"}
+        elif task == "VOICE_DESIGN":
+            controls = {"style": kwargs.get("style")}
+
+        synth_kwargs: Dict[str, Any] = {
+            "task": task,
+            "text": text,
+            "language_id": kwargs.get("language_id"),
+            "controls": controls,
+            "use_zero_spk_emb": task in ("IP", "VOICE_DESIGN", "FREEFORM"),
+        }
+        for key in ("instruction", "prompt_wav_path", "prompt_text", "cfg", "sigma", "temperature"):
+            if kwargs.get(key) is not None:
+                synth_kwargs[key] = kwargs[key]
+        if task == "TTS":
+            synth_kwargs["use_spk_emb"] = True
+
+        waveform = tts.synthesize(**synth_kwargs)
+        audio = waveform.float().cpu().numpy()  # (1, samples), like Chatterbox
+        return {"audio": audio, "sampling_rate": int(tts.sample_rate)}
 
     def _run_chatterbox(self, pipeline: Dict[str, Any], text: str, **kwargs) -> Dict[str, Any]:
         """Run Chatterbox TTS inference."""

@@ -14,6 +14,7 @@ class HomeScreen(Screen):
 
     BINDINGS = [
         Binding("m", "models", "Models"),
+        Binding("f", "find", "Find models"),
         Binding("s", "settings", "Settings"),
         Binding("q", "quit", "Quit"),
     ]
@@ -68,7 +69,7 @@ class HomeScreen(Screen):
             "Generation": ["text-to-image", "image-to-image", "text-to-video", "image-to-video"],
             "Audio": ["text-to-speech", "automatic-speech-recognition"],
             "Voiceover": ["voiceover"],
-            "Vision": ["vision-language-model"],
+            "Vision": ["vision-language"],
             "NLP": ["text-generation", "summarization", "text-classification",
                      "question-answering", "translation"],
         }
@@ -116,6 +117,10 @@ class HomeScreen(Screen):
     def action_models(self) -> None:
         from hftool.tui.screens.models import ModelBrowserScreen
         self.app.push_screen(ModelBrowserScreen())
+
+    def action_find(self) -> None:
+        from hftool.tui.screens.find import HubSearchScreen
+        self.app.push_screen(HubSearchScreen())
 
     def action_settings(self) -> None:
         from hftool.tui.screens.settings import SettingsScreen

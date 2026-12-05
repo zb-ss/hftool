@@ -2,7 +2,7 @@
 
 import os
 import sys
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 import click
 
@@ -13,16 +13,86 @@ from hftool.core.completion import (
     complete_dtypes,
     complete_input,
 )
+from hftool.utils.placement_env import is_cpu_offload_value, is_multi_gpu_requested
 
 
 # =============================================================================
 # RUN COMMAND (explicit subcommand alternative)
 # =============================================================================
 
+def _resolve_pinned_gpu(model_info, gpu: Optional[str], device: str, multi_gpu: bool) -> str:
+    """Pin the run to its GPU (models without a catalog entry included) and pick the device.
+
+    Refuses a pinned GPU that is not visible, exactly as execute_task does. A bare "auto"/"cuda"
+    device becomes "cuda:N" for the pinned GPU, so the handler cannot pick another.
+    """
+    from hftool.core.executor import mark_gpu_pinned
+
+    mark_gpu_pinned(gpu)
+    if gpu in (None, "auto") or device == "cpu" or multi_gpu or is_multi_gpu_requested():
+        return device
+    from hftool.core.executor import select_gpu_for_model
+
+    selection = select_gpu_for_model(model_info, gpu)
+    if selection is None:
+        return device
+    if selection.gpu is None:
+        raise RuntimeError(selection.format_message())
+    return f"cuda:{selection.gpu.index}" if device in ("auto", "cuda") else device
+
+
+def _apply_pinned_placement(model_info, resolved_task: str, preview, gpu: Optional[str], device: str,
+                            multi_gpu: bool) -> Tuple[str, str]:
+    """Resolve the pinned GPU and any planned video offload; return (device, cpu_offload setting)."""
+    from hftool.core.executor import apply_pinned_video_offload
+
+    device = _resolve_pinned_gpu(model_info, gpu, device, multi_gpu)
+    # The preview reports the GPU as workable when offload is planned; apply that plan here.
+    raw_adequate = False if preview.pinned_offload else preview.gpu_adequate
+    if apply_pinned_video_offload(resolved_task, raw_adequate, multi_gpu):
+        click.echo("Model does not fit the selected GPU; using model CPU offload.", err=True)
+    return device, os.environ.get("HFTOOL_CPU_OFFLOAD", "").lower()
+
+
+def _display_custom_preview(task: str, model_repo_id: str, device: str, dtype: Optional[str],
+                            extra_kwargs: Dict[str, Any], output_json: bool) -> None:
+    """Dry-run output for a model that has no catalog entry."""
+    import json as json_module
+
+    custom_preview = {
+        "task": task,
+        "model": model_repo_id,
+        "catalog_status": "custom",
+        "download_status": "local" if os.path.exists(model_repo_id) else "unknown",
+        "device": device,
+        "dtype": dtype,
+        "inference_overrides": {key: value for key, value in extra_kwargs.items() if not key.startswith("_")},
+    }
+    if output_json:
+        click.echo(json_module.dumps(custom_preview, indent=2))
+        return
+    click.echo("Dry run (no download or model load)")
+    for key, value in custom_preview.items():
+        click.echo(f"  {key.replace('_', ' ').title()}: {value}")
+
+
+def _history_device(device: str, gpu: Optional[str]) -> str:
+    """The device to record: a pinned run keeps the physical GPU the user chose, not the re-exec-relative index.
+
+    Re-running the entry then selects the same physical GPU instead of whichever is "cuda:N" there.
+    """
+    if gpu and gpu.strip().isdigit() and device.startswith("cuda:"):
+        return f"cuda:{int(gpu)}"
+    return device
+
+
 @click.command("run")
 @click.option("--task", "-t", required=True, shell_complete=complete_tasks, help="Task to perform")
 @click.option("--model", "-m", default=None, shell_complete=complete_models, help="Model name or path")
-@click.option("--input", "-i", "input_data", default=None, shell_complete=complete_input, help="Input data (@ references or @? for interactive)")
+@click.option(
+    "--input", "-i", "input_data", default=None, shell_complete=complete_input,
+    help="Input data (@ references or @? for interactive)",
+)
 @click.option("--output-file", "-o", default=None, help="Output file path")
 @click.option("--device", "-d", default="auto", shell_complete=complete_devices, help="Device to use")
 @click.option("--gpu", "-g", default=None, envvar="HFTOOL_GPU", help="GPU(s) to use: 'auto', 'all', '0', '1', '0,1'")
@@ -422,6 +492,7 @@ def run_task_command(
             if pip_dependencies:
                 click.echo(f"Model dependencies: {', '.join(pip_dependencies)}")
 
+        multi_gpu = gpu == "all" or bool(gpu and "," in gpu)
         if model_info:
             from hftool.core.executor import TaskRequest, preview_task
 
@@ -442,12 +513,13 @@ def run_task_command(
                 _display_task_preview(preview, output_json)
                 return
 
-            cpu_offload = os.environ.get("HFTOOL_CPU_OFFLOAD", "").lower()
-            multi_gpu = gpu == "all" or bool(gpu and "," in gpu)
+            device, cpu_offload = _apply_pinned_placement(
+                model_info, resolved_task, preview, gpu, device, multi_gpu
+            )
             if (
                 preview.gpu_adequate is False
                 and not multi_gpu
-                and cpu_offload not in {"1", "2", "true", "yes"}
+                and not is_cpu_offload_value(cpu_offload)
             ):
                 raise RuntimeError(
                     f"Insufficient live GPU headroom. {preview.gpu_message} "
@@ -458,34 +530,21 @@ def run_task_command(
                 gpu in (None, "auto")
                 and device != "cpu"
                 and not multi_gpu
-                and os.environ.get("HFTOOL_MULTI_GPU", "").lower() not in {"1", "true", "yes", "balanced"}
-                and cpu_offload not in {"1", "2", "true", "yes"}
+                and not is_multi_gpu_requested()
+                and not is_cpu_offload_value(cpu_offload)
             ):
-                # Non-display GPU first, then all GPUs, then CPU offload.
+                # Secondary GPU first, then all GPUs, then model CPU offload (an explicit
+                # HFTOOL_CPU_OFFLOAD or multi-GPU setting skips this planning).
                 from hftool.core.executor import apply_auto_placement
 
                 device, _ = apply_auto_placement(model_info, device, extra_kwargs)
                 if verbose:
                     click.echo(f"GPU placement: {preview.gpu_message}")
         elif dry_run:
-            custom_preview = {
-                "task": resolved_task,
-                "model": model_repo_id,
-                "catalog_status": "custom",
-                "download_status": "local" if os.path.exists(model_repo_id) else "unknown",
-                "device": device,
-                "dtype": dtype,
-                "inference_overrides": {
-                    key: value for key, value in extra_kwargs.items() if not key.startswith("_")
-                },
-            }
-            if output_json:
-                click.echo(json_module.dumps(custom_preview, indent=2))
-            else:
-                click.echo("Dry run (no download or model load)")
-                for key, value in custom_preview.items():
-                    click.echo(f"  {key.replace('_', ' ').title()}: {value}")
+            _display_custom_preview(resolved_task, model_repo_id, device, dtype, extra_kwargs, output_json)
             return
+        else:
+            device = _resolve_pinned_gpu(None, gpu, device, multi_gpu)
 
         # Ensure model is available (prompts to download if needed)
         if not os.path.exists(model_repo_id):
@@ -494,7 +553,7 @@ def run_task_command(
                 size_gb=model_size,
                 task_name=resolved_task,
                 model_name=model_name,
-                pip_dependencies=pip_dependencies,
+                pip_dependencies=None if (model_info and model_info.environment) else pip_dependencies,
                 gated=model_gated,
                 revision=model_info.revision if model_info else None,
                 ignore_patterns=model_info.ignore_patterns if model_info else None,
@@ -544,6 +603,7 @@ def run_task_command(
             dtype=dtype,
             verbose=verbose and not quiet and not output_json,
             model_metadata=model_metadata,
+            environment=model_info.environment if model_info else None,
             # Filter out internal keys (starting with _) before passing to pipeline
             **{k: v for k, v in extra_kwargs.items() if not k.startswith("_")}
         )
@@ -644,7 +704,7 @@ def run_task_command(
             model=model,
             input_data=input_data,
             output_file=output_file,
-            device=device,
+            device=_history_device(device, gpu),
             dtype=dtype,
             seed=seed,
             extra_args=extra_kwargs,
@@ -662,7 +722,7 @@ def run_task_command(
             model=model,
             input_data=input_data or "",
             output_file=output_file,
-            device=device,
+            device=_history_device(device, gpu),
             dtype=dtype,
             seed=seed,
             extra_args=extra_kwargs if 'extra_kwargs' in locals() else {},
@@ -699,6 +759,7 @@ def _run_task(
     dtype: Optional[str],
     verbose: bool,
     model_metadata: Optional[Dict[str, Any]] = None,
+    environment: Optional[str] = None,
     **kwargs
 ):
     """Run the specified task."""
@@ -740,28 +801,6 @@ def _run_task(
             output_type=output_type,
         )
 
-    # Load and run task handler
-    if task_name == "text-to-image":
-        from hftool.tasks.text_to_image import create_task
-        task_handler = create_task(device=device, dtype=dtype)
-    elif task_name == "image-to-image":
-        from hftool.tasks.image_to_image import create_task
-        task_handler = create_task(device=device, dtype=dtype)
-    elif task_name in ("text-to-video", "image-to-video"):
-        from hftool.tasks.text_to_video import create_task
-        mode = task_config.config.get("mode", "t2v")
-        task_handler = create_task(device=device, dtype=dtype, mode=mode)
-    elif task_name == "text-to-speech":
-        from hftool.tasks.text_to_speech import create_task
-        task_handler = create_task(device=device, dtype=dtype)
-    elif task_name == "automatic-speech-recognition":
-        from hftool.tasks.speech_to_text import create_task
-        task_handler = create_task(device=device, dtype=dtype)
-    else:
-        # Fallback to generic transformers pipeline
-        from hftool.tasks.transformers_generic import create_task
-        task_handler = create_task(task_name=task_name, device=device, dtype=dtype)
-
     if verbose:
         click.echo(f"Loading model: {model}")
 
@@ -777,6 +816,26 @@ def _run_task(
                 load_kwargs[key] = value
             else:
                 infer_kwargs[key] = value
+
+    if environment:
+        from hftool.core.environments import run_task_in_environment
+
+        return run_task_in_environment(
+            environment,
+            task_name=task_name,
+            model=model,
+            input_data=input_data,
+            output_path=output_file,
+            device=device,
+            dtype=dtype,
+            load_kwargs=load_kwargs,
+            infer_kwargs=infer_kwargs,
+            extra_kwargs=kwargs,
+            log=lambda line: click.echo(line, err=True),
+        )
+
+    from hftool.core.executor import create_task_handler
+    task_handler = create_task_handler(task_name, task_config, device, dtype)
 
     # Execute task
     result = task_handler.execute(

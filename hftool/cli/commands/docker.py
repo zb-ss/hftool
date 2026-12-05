@@ -1,4 +1,4 @@
-"""Docker commands — status, setup, build, run."""
+"""Docker commands — status, setup, build, run, cleanup."""
 
 import os
 import sys
@@ -37,6 +37,17 @@ def docker_command(ctx: click.Context):
         ctx.invoke(docker_status)
 
 
+def _print_image_status(console, hw) -> None:
+    """Print the recommended image, where it comes from and whether it is present."""
+    from hftool.utils.docker import resolve_image
+
+    choice = resolve_image(hw.platform)
+    console.print(f"  Recommended Image: {hw.recommended_image}")
+    console.print(f"  Image Source: {choice.source} ({choice.name})")
+    missing_hint = "hftool docker build" if choice.source == "local" else "hftool docker pull"
+    console.print(f"  Image Available: {'Yes' if hw.image_available else f'No (run: {missing_hint})'}")
+
+
 @docker_command.command("status")
 def docker_status():
     """Show Docker and hardware status."""
@@ -57,8 +68,7 @@ def docker_status():
     console.print(f"  Docker Compose: {'Yes' if hw.docker_compose_available else 'No'}")
 
     if hw.docker_available and hw.recommended_image:
-        console.print(f"  Recommended Image: {hw.recommended_image}")
-        console.print(f"  Image Available: {'Yes' if hw.image_available else 'No (run: hftool docker build)'}")
+        _print_image_status(console, hw)
 
     console.print("\n[bold]Mode Preference[/bold]")
     if pref:
@@ -71,6 +81,33 @@ def docker_status():
         console.print("Docker GPU passthrough is not well supported on macOS.")
 
 
+def _prepare_image(console, hw) -> None:
+    """Fetch or build the image if needed, the same way run_in_docker does."""
+    from hftool.utils.docker import build_image, pull_image, resolve_image
+
+    image_choice = resolve_image(hw.platform)
+    if hw.image_available:
+        console.print(f"\nImage {hw.recommended_image} is ready!")
+    elif image_choice.source == "local":
+        console.print(f"\nBuilding {hw.recommended_image}...")
+        console.print("This may take 10-15 minutes on first run.\n")
+
+        if build_image(hw.platform):
+            console.print(f"\n[green]Successfully built {hw.recommended_image}[/green]")
+        else:
+            console.print("\n[red]Failed to build image.[/red]")
+            console.print("Try building manually:")
+            console.print("  cd <hftool-repo>")
+            console.print(f"  docker build -f docker/Dockerfile.{hw.platform.value} -t {hw.recommended_image} .")
+    else:
+        console.print(f"\nPulling {image_choice.name} (large download, first run only)...\n")
+        if pull_image(image_choice.name):
+            console.print(f"\n[green]Pulled {image_choice.name}[/green]")
+        else:
+            console.print(f"\n[red]Failed to pull {image_choice.name}.[/red]")
+            console.print("Check the network and try again: hftool docker pull")
+
+
 @docker_command.command("setup")
 @click.option("--mode", type=click.Choice(["docker", "native"]), help="Set mode without wizard")
 def docker_setup(mode: Optional[str]):
@@ -79,7 +116,7 @@ def docker_setup(mode: Optional[str]):
     Detects your hardware and helps configure the optimal execution environment.
     """
     from hftool.utils.docker import (
-        detect_hardware, set_docker_preference, build_image, GPUPlatform
+        detect_hardware, set_docker_preference, GPUPlatform
     )
 
     console = get_console()
@@ -143,20 +180,7 @@ def docker_setup(mode: Optional[str]):
         set_docker_preference("docker")
         console.print("\nMode set to: [bold]docker[/bold]")
 
-        # Build image if needed
-        if not hw.image_available:
-            console.print(f"\nBuilding {hw.recommended_image}...")
-            console.print("This may take 10-15 minutes on first run.\n")
-
-            if build_image(hw.platform):
-                console.print(f"\n[green]Successfully built {hw.recommended_image}[/green]")
-            else:
-                console.print("\n[red]Failed to build image.[/red]")
-                console.print("Try building manually:")
-                console.print("  cd <hftool-repo>")
-                console.print(f"  docker build -f docker/Dockerfile.{hw.platform.value} -t {hw.recommended_image} .")
-        else:
-            console.print(f"\nImage {hw.recommended_image} is ready!")
+        _prepare_image(console, hw)
 
         console.print("\n[bold]You're all set![/bold]")
         console.print("Run hftool commands normally - they'll execute in Docker automatically.")
@@ -166,6 +190,9 @@ def docker_setup(mode: Optional[str]):
         set_docker_preference("native")
         console.print("\nMode set to: [bold]native[/bold]")
         _show_native_install_instructions(hw)
+
+
+_PIP_TORCH = "  pip install torch torchvision torchaudio"
 
 
 def _show_native_install_instructions(hw):
@@ -179,7 +206,7 @@ def _show_native_install_instructions(hw):
         console.print("For AMD ROCm:")
         console.print("  pip install hftool[all]")
         console.print("  pip uninstall torch torchvision torchaudio -y")
-        console.print("  pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/rocm10.0")
+        console.print(f"{_PIP_TORCH} --index-url https://download.pytorch.org/whl/rocm10.0")
         console.print("\nNote: System ROCm 7.1+ requires building PyTorch from source or using Docker.")
 
     elif hw.platform == GPUPlatform.CUDA:
@@ -195,7 +222,20 @@ def _show_native_install_instructions(hw):
     else:
         console.print("For CPU-only:")
         console.print("  pip install hftool[all]")
-        console.print("  pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu")
+        console.print(f"{_PIP_TORCH} --index-url https://download.pytorch.org/whl/cpu")
+
+
+def _build_platform(console, platform: Optional[str]):
+    """The platform to build for: the one asked for, else the detected one (MPS builds the CPU image)."""
+    from hftool.utils.docker import GPUPlatform, detect_hardware
+
+    if platform:
+        return GPUPlatform(platform)
+    target_platform = detect_hardware().platform
+    if target_platform == GPUPlatform.MPS:
+        console.print("[yellow]MPS platform doesn't use Docker. Building CPU image instead.[/yellow]")
+        return GPUPlatform.CPU
+    return target_platform
 
 
 @docker_command.command("build")
@@ -204,21 +244,13 @@ def _show_native_install_instructions(hw):
 @click.option("--no-cache", is_flag=True, help="Disable Docker cache (rebuilds from scratch)")
 def docker_build(platform: Optional[str], force: bool, no_cache: bool):
     """Build the hftool Docker image for your platform."""
-    from hftool.utils.docker import detect_hardware, build_image, check_image_available, GPUPlatform
+    from hftool.utils.docker import build_image, check_image_available
 
     console = get_console()
-    hw = detect_hardware()
+    target_platform = _build_platform(console, platform)
+    from hftool.utils.docker import get_local_image_name
 
-    # Determine platform
-    if platform:
-        target_platform = GPUPlatform(platform)
-    else:
-        target_platform = hw.platform
-        if target_platform == GPUPlatform.MPS:
-            console.print("[yellow]MPS platform doesn't use Docker. Building CPU image instead.[/yellow]")
-            target_platform = GPUPlatform.CPU
-
-    image_name = f"hftool:{target_platform.value}"
+    image_name = get_local_image_name(target_platform)
 
     # Check if already exists
     if not force and check_image_available(image_name):
@@ -237,6 +269,90 @@ def docker_build(platform: Optional[str], force: bool, no_cache: bool):
         console.print(f"\n[red]Failed to build {image_name}[/red]")
         console.print("\nMake sure you're in the hftool source directory with docker/ folder.")
         raise SystemExit(1)
+
+
+@docker_command.command("pull")
+@click.option(
+    "--platform", "-p", type=click.Choice(["rocm", "cuda", "cpu"]), help="Platform to pull (default: detected)"
+)
+def docker_pull(platform: Optional[str]):
+    """Pull the published hftool Docker image (no local build needed)."""
+    from hftool.utils.docker import (
+        GPUPlatform, ImageChoice, detect_hardware, get_registry_image_name, is_platform_published, pull_image,
+        resolve_image,
+    )
+
+    console = get_console()
+    target_platform = GPUPlatform(platform) if platform else detect_hardware().platform
+    if target_platform == GPUPlatform.MPS:
+        target_platform = GPUPlatform.CPU
+    choice = resolve_image(target_platform)
+    if choice.source != "override" and not is_platform_published(target_platform):
+        console.print(f"[red]No published image for platform '{target_platform.value}'.[/red]")
+        console.print("Build it locally with: hftool docker build")
+        raise SystemExit(1)
+    if choice.source == "local":
+        choice = ImageChoice(get_registry_image_name(target_platform), "registry")
+
+    console.print(f"Pulling {choice.name}...")
+    if pull_image(choice.name):
+        console.print(f"[green]Pulled {choice.name}[/green]")
+    else:
+        console.print(f"[red]Failed to pull {choice.name}[/red]")
+        raise SystemExit(1)
+
+
+@docker_command.command("update")
+def docker_update():
+    """Refresh the Docker image (pull the published one, or rebuild a local one)."""
+    from hftool.utils.docker import detect_hardware, resolve_image, update_image
+
+    console = get_console()
+    hw = detect_hardware()
+    choice = resolve_image(hw.platform)
+    console.print(f"Updating {choice.name} (source: {choice.source})...")
+    if update_image(hw):
+        console.print(f"[green]Updated {choice.name} ({choice.source})[/green]")
+    else:
+        console.print(f"[red]Failed to update {choice.name}[/red]")
+        raise SystemExit(1)
+
+
+def _list_leftover_containers(console) -> list:
+    """The running launcher containers; exits with an error when Docker cannot be queried."""
+    from hftool.utils.docker_launch import list_launcher_containers
+
+    try:
+        return list_launcher_containers()
+    except (OSError, RuntimeError) as error:
+        console.print(f"[red]Could not list Docker containers: {error}[/red]")
+        raise SystemExit(1)
+
+
+@docker_command.command("cleanup")
+@click.option("--yes", "-y", is_flag=True, help="Stop the containers without asking")
+def docker_cleanup(yes: bool):
+    """Stop hftool containers that are still running (for example after a killed launcher).
+
+    Lists the running containers that hftool started (label hftool.launcher=1) and stops them,
+    which frees the GPUs they hold. Asks first unless --yes is given.
+    """
+    from hftool.utils.docker_launch import stop_containers
+
+    console = get_console()
+    containers = _list_leftover_containers(console)
+    if not containers:
+        console.print("No running hftool containers found.")
+        return
+    for name, image, status in containers:
+        console.print(f"  {name}  {image}  {status}")
+    if not yes and not click.confirm(f"Stop {len(containers)} container(s)?", default=False):
+        console.print("Nothing stopped.")
+        return
+    if not stop_containers([name for name, _, _ in containers]):
+        console.print("[red]Docker could not stop every container.[/red]")
+        raise SystemExit(1)
+    console.print(f"[green]Stopped {len(containers)} container(s).[/green]")
 
 
 @docker_command.command("run", context_settings=dict(

@@ -5,12 +5,22 @@ Provides a frontend-agnostic interface for running hftool tasks:
     result = execute_task(request)
 """
 
+import logging
 import os
 import random
 import time
+import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from hftool.utils.placement_env import (
+    GPU_PINNED_ENV,
+    PLANNED_MULTI_GPU_ENV,
+    is_cpu_offload_requested,
+    is_cpu_offload_value,
+    is_multi_gpu_requested,
+)
 
 
 @dataclass
@@ -69,6 +79,7 @@ class TaskPreview:
     inference_defaults: Dict[str, Any]
     gpu_message: str
     gpu_adequate: Optional[bool]
+    pinned_offload: bool = False
 
     def as_dict(self) -> Dict[str, Any]:
         """Return a stable JSON-ready representation."""
@@ -93,8 +104,8 @@ class TaskPreview:
             "gated": self.gated,
             "dependencies": list(self.dependencies),
             "inference_defaults": dict(self.inference_defaults),
-            "gpu_message": self.gpu_message,
-            "gpu_adequate": self.gpu_adequate,
+            "gpu_message": self.gpu_message, "gpu_adequate": self.gpu_adequate,
+            "pinned_offload": self.pinned_offload,
         }
 
 
@@ -123,8 +134,8 @@ def _resolve_catalog_model(task_name: str, model: Optional[str]):
     return resolved_task, model_key, info
 
 
-def _select_gpu_for_model(model_info, gpu_arg: Optional[str]):
-    """Select or validate one visible GPU for a catalog model."""
+def select_gpu_for_model(model_info, gpu_arg: Optional[str]):
+    """Select or validate one visible GPU for a model; shared by the CLI and execute_task."""
     from hftool.core.device import (
         get_all_gpus,
         parse_gpu_selection,
@@ -136,23 +147,68 @@ def _select_gpu_for_model(model_info, gpu_arg: Optional[str]):
         return None
     if gpu_arg == "all":
         return None
+    required_vram_gb = getattr(model_info, "min_vram_gb", None)  # None: no catalog entry, any GPU fits
     if gpu_arg and gpu_arg != "auto":
-        visible_indices = parse_gpu_selection(gpu_arg, model_info.min_vram_gb)
+        visible_indices = parse_gpu_selection(gpu_arg, required_vram_gb)
         selected_gpus = [gpu for gpu in gpus if gpu.index in visible_indices]
-        return select_compute_gpu(model_info.min_vram_gb, gpus=selected_gpus)
-    return select_compute_gpu(model_info.min_vram_gb, gpus=gpus)
+        return select_compute_gpu(required_vram_gb, gpus=selected_gpus)
+    return select_compute_gpu(required_vram_gb, gpus=gpus)
+
+
+def _selects_gpu(model_info, gpu_arg: Optional[str]) -> bool:
+    """True when a run picks or validates one GPU: any catalog model, or a pin on a model without an entry."""
+    return model_info is not None or gpu_arg not in (None, "auto")
 
 
 def _is_multi_gpu_enabled(gpu_arg: Optional[str]) -> bool:
     """Return whether this request or its container explicitly enabled sharding."""
     if gpu_arg == "all" or bool(gpu_arg and "," in gpu_arg):
         return True
-    return os.environ.get("HFTOOL_MULTI_GPU", "").lower() in {
-        "1",
-        "true",
-        "yes",
-        "balanced",
-    }
+    return is_multi_gpu_requested()
+
+
+def _multi_gpu_wording(gpu_arg: Optional[str]) -> str:
+    """Say whether sharding was requested by the user or chosen by automatic placement."""
+    by_argument = gpu_arg == "all" or bool(gpu_arg and "," in gpu_arg)
+    if not by_argument and os.environ.get(PLANNED_MULTI_GPU_ENV) == "1":
+        return "Multi-GPU sharding chosen by automatic placement."
+    return "Multi-GPU explicitly requested."
+
+
+def _preview_selection(request: TaskRequest, model_info, multi_gpu: bool):
+    """The (placement, selection) pair a preview reports; both None without a GPU decision."""
+    if request.device == "cpu" or multi_gpu:
+        return None, None
+    if request.gpu in (None, "auto"):
+        from hftool.core.device import plan_gpu_placement
+
+        placement = plan_gpu_placement(model_info.min_vram_gb)
+        return placement, placement.selection if placement.selection.gpu is not None else None
+    return None, select_gpu_for_model(model_info, request.gpu)
+
+
+def _preview_gpu(request: TaskRequest, resolved_task: str, model_info) -> Tuple[str, Optional[bool], bool]:
+    """Return (gpu_message, gpu_adequate, pinned_offload) for a task preview."""
+    from hftool.core.device import is_cpu_offload_disabled
+
+    multi_gpu = _is_multi_gpu_enabled(request.gpu)
+    placement, selection = _preview_selection(request, model_info, multi_gpu)
+    has_gpu = selection is not None and selection.gpu is not None
+    offload_ruled_out = placement is not None and placement.mode == "cpu_offload" and is_cpu_offload_disabled()
+    if offload_ruled_out and selection is not None:
+        # The user ruled offload out (HFTOOL_CPU_OFFLOAD=0), so the model does not fit.
+        return selection.format_message(), False, False
+    if placement is not None and selection is not None:
+        # Sharding or CPU offload is a workable plan, not a reason to refuse the run.
+        return placement.describe(), placement.mode != "single" or selection.adequate, False
+    if has_gpu and pinned_video_offload_applies(resolved_task, selection.adequate, multi_gpu):
+        return f"{selection.format_message()} Model CPU offload will be used on this GPU.", True, True
+    if has_gpu and explicit_video_offload_applies(resolved_task, selection.adequate, multi_gpu):
+        message = f"{selection.format_message()} HFTOOL_CPU_OFFLOAD keeps the model on this GPU with offload."
+        return message, True, False
+    if selection is not None:
+        return selection.format_message(), selection.adequate, False
+    return (_multi_gpu_wording(request.gpu) if multi_gpu else "No GPU visible."), None, False
 
 
 def preview_task(request: TaskRequest) -> TaskPreview:
@@ -163,27 +219,7 @@ def preview_task(request: TaskRequest) -> TaskPreview:
         request.task_name,
         request.model,
     )
-    multi_gpu = _is_multi_gpu_enabled(request.gpu)
-    placement = None
-    selection = None
-    if request.device != "cpu" and not multi_gpu:
-        if request.gpu in (None, "auto"):
-            from hftool.core.device import plan_gpu_placement
-
-            placement = plan_gpu_placement(model_info.min_vram_gb)
-            selection = placement.selection if placement.selection.gpu is not None else None
-        else:
-            selection = _select_gpu_for_model(model_info, request.gpu)
-    if placement is not None and selection is not None:
-        gpu_message = placement.describe()
-        # Sharding or CPU offload is a workable plan, not a reason to refuse the run.
-        gpu_adequate = placement.mode != "single" or selection.adequate
-    elif selection is not None:
-        gpu_message = selection.format_message()
-        gpu_adequate = selection.adequate
-    else:
-        gpu_message = "Multi-GPU explicitly requested." if multi_gpu else "No GPU visible."
-        gpu_adequate = None
+    gpu_message, gpu_adequate, pinned_offload = _preview_gpu(request, resolved_task, model_info)
     adapter_size = model_info.adapter.size_gb if model_info.adapter else 0.0
     return TaskPreview(
         task_name=resolved_task,
@@ -208,6 +244,7 @@ def preview_task(request: TaskRequest) -> TaskPreview:
         inference_defaults=dict(model_info.inference_defaults),
         gpu_message=gpu_message,
         gpu_adequate=gpu_adequate,
+        pinned_offload=pinned_offload,
     )
 
 
@@ -235,6 +272,98 @@ def build_model_runtime_kwargs(model_info, adapter_path: Optional[str] = None):
     return load_kwargs, infer_kwargs
 
 
+_PLACEMENT_ENV_NAMES = (
+    "HFTOOL_MULTI_GPU",
+    "HFTOOL_CPU_OFFLOAD",
+    "HFTOOL_AUTO_PLACEMENT",
+    GPU_PINNED_ENV,
+    PLANNED_MULTI_GPU_ENV,
+)
+
+
+def _snapshot_placement_env() -> Dict[str, Optional[str]]:
+    """Current values of the variables a run may change while placing a model."""
+    return {name: os.environ.get(name) for name in _PLACEMENT_ENV_NAMES}
+
+
+def _download_progress_callback(progress_callback: Optional[Callable], model_repo_id: str):
+    """Adapt a (done_mb, total_mb, message) progress callback to a byte-count download callback."""
+    if not progress_callback:
+        return None
+    announced = [False]
+
+    def callback(current_bytes: int, total_bytes: int) -> None:
+        message = ""
+        if not announced[0]:
+            announced[0] = True
+            message = f"Downloading {model_repo_id}..."
+        progress_callback(current_bytes // (1024 * 1024), total_bytes // (1024 * 1024), message)
+
+    return callback
+
+
+def _run_task_handler(
+    request: TaskRequest,
+    model_info,
+    resolved_task: str,
+    task_config,
+    model_to_load: str,
+    output_file: str,
+    device: str,
+    dtype: Optional[str],
+    load_kwargs: Dict[str, Any],
+    infer_kwargs: Dict[str, Any],
+    filtered_kwargs: Dict[str, Any],
+):
+    """Run the task in the model's isolated environment, or with the in-process handler."""
+    if model_info is not None and model_info.environment:
+        from hftool.core.environments import run_task_in_environment
+
+        progress = request.progress_callback
+        return run_task_in_environment(
+            model_info.environment,
+            task_name=resolved_task,
+            model=model_to_load,
+            input_data=request.input_data,
+            output_path=output_file,
+            device=device,
+            dtype=dtype,
+            load_kwargs=load_kwargs,
+            infer_kwargs=infer_kwargs,
+            extra_kwargs=filtered_kwargs,
+            log=(lambda line: progress(0, 0, line)) if progress else None,
+        )
+    task_handler = create_task_handler(resolved_task, task_config, device, dtype)
+    try:
+        return task_handler.execute(
+            model=model_to_load,
+            input_data=request.input_data,
+            output_path=output_file,
+            load_kwargs=load_kwargs,
+            infer_kwargs=infer_kwargs,
+            **filtered_kwargs,
+        )
+    except BaseException as error:
+        # The traceback keeps every frame, and with it the pipeline, alive for as long as the caller
+        # holds the error; a long-lived process (the TUI) would keep the VRAM after a failed run.
+        traceback.clear_frames(error.__traceback__)
+        raise
+    finally:
+        _release_after_run(task_handler)
+        task_handler = None
+
+
+def _release_after_run(task_handler) -> None:
+    """Unload the handler's pipeline and return cached VRAM, after a success or a failure alike."""
+    from hftool.core.device import release_gpu_memory
+
+    try:
+        task_handler.cleanup()
+    except Exception:  # must not replace the task's own result or error
+        logging.getLogger(__name__).warning("Task cleanup failed", exc_info=True)
+    release_gpu_memory()
+
+
 def execute_task(request: TaskRequest) -> TaskResult:
     """Execute a task from any frontend (CLI, TUI, API).
 
@@ -243,13 +372,11 @@ def execute_task(request: TaskRequest) -> TaskResult:
     output saving, and metadata embedding.
     """
     start_time = time.time()
-    previous_multi_gpu = os.environ.get("HFTOOL_MULTI_GPU")
-    previous_cpu_offload = os.environ.get("HFTOOL_CPU_OFFLOAD")
-    previous_auto_placement = os.environ.get("HFTOOL_AUTO_PLACEMENT")
     has_multi_gpu_override = request.gpu == "all" or bool(
         request.gpu and "," in request.gpu
     )
-    placement_mode = None
+    previous_env = _snapshot_placement_env()
+    mark_gpu_pinned(request.gpu)
 
     try:
         from hftool.core.registry import get_task_config, TASK_ALIASES
@@ -306,7 +433,9 @@ def execute_task(request: TaskRequest) -> TaskResult:
             if not is_available(dep):
                 missing.append(dep)
         if missing:
-            raise RuntimeError(f"Missing dependencies: {', '.join(missing)}. Install with: pip install {' '.join(missing)}")
+            raise RuntimeError(
+                f"Missing dependencies: {', '.join(missing)}. Install with: pip install {' '.join(missing)}"
+            )
         if task_config.requires_ffmpeg and not is_ffmpeg_available():
             raise RuntimeError("ffmpeg is required for this task but was not found.")
 
@@ -349,21 +478,25 @@ def execute_task(request: TaskRequest) -> TaskResult:
             and device != "cpu"
             and request.gpu in (None, "auto")
             and not _is_multi_gpu_enabled(request.gpu)
-            and os.environ.get("HFTOOL_CPU_OFFLOAD", "").lower() not in {"1", "2", "true", "yes"}
+            and not is_cpu_offload_requested()
         ):
             # Automatic placement: non-display GPU first, then every GPU, then CPU offload.
-            device, placement_mode = apply_auto_placement(model_info, device, extra_kwargs)
-        elif model_info and device != "cpu" and not _is_multi_gpu_enabled(request.gpu):
-            selection = _select_gpu_for_model(model_info, request.gpu)
+            device, _ = apply_auto_placement(model_info, device, extra_kwargs)
+        elif _selects_gpu(model_info, request.gpu) and device != "cpu" and not _is_multi_gpu_enabled(request.gpu):
+            selection = select_gpu_for_model(model_info, request.gpu)
             if selection is not None:
+                if selection.gpu is None:
+                    # A pinned GPU that is not visible is a clear refusal, never a crash.
+                    raise RuntimeError(selection.format_message())
                 extra_kwargs["_gpu_indices"] = [selection.gpu.index]
                 if device in ("auto", "cuda"):
                     device = f"cuda:{selection.gpu.index}"
+                apply_pinned_video_offload(resolved_task, selection.adequate, False)
                 cpu_offload = os.environ.get("HFTOOL_CPU_OFFLOAD", "").lower()
                 if (
                     resolved_task in {"text-to-image", "image-to-image"}
                     and not selection.adequate
-                    and cpu_offload not in {"1", "2", "true", "yes"}
+                    and not is_cpu_offload_value(cpu_offload)
                 ):
                     raise RuntimeError(
                         f"Insufficient live GPU headroom. {selection.format_message()} "
@@ -373,16 +506,19 @@ def execute_task(request: TaskRequest) -> TaskResult:
 
         # Ensure model is available
         if not os.path.exists(model_repo_id):
+            download_callback = _download_progress_callback(request.progress_callback, model_repo_id)
+
             model_path = ensure_model_available(
                 repo_id=model_repo_id,
                 size_gb=model_size,
                 task_name=resolved_task,
                 model_name=model_name,
-                pip_dependencies=pip_dependencies,
+                pip_dependencies=None if (model_info and model_info.environment) else pip_dependencies,
                 gated=model_gated,
                 auto_download=request.auto_download,
                 revision=model_info.revision if model_info else None,
                 ignore_patterns=model_info.ignore_patterns if model_info else None,
+                progress_callback=download_callback,
             )
             model_to_load = str(model_path)
         else:
@@ -430,8 +566,6 @@ def execute_task(request: TaskRequest) -> TaskResult:
             output_file = get_output_path(input_path=actual_input_path, output_type=output_type)
 
         # Load and run task handler
-        task_handler = _create_task_handler(resolved_task, task_config, device, dtype)
-
         load_kwargs, infer_kwargs = (
             build_model_runtime_kwargs(
                 model_info,
@@ -443,13 +577,9 @@ def execute_task(request: TaskRequest) -> TaskResult:
 
         # Execute
         filtered_kwargs = {k: v for k, v in extra_kwargs.items() if not k.startswith("_")}
-        result = task_handler.execute(
-            model=model_to_load,
-            input_data=request.input_data,
-            output_path=output_file,
-            load_kwargs=load_kwargs,
-            infer_kwargs=infer_kwargs,
-            **filtered_kwargs,
+        result = _run_task_handler(
+            request, model_info, resolved_task, task_config, model_to_load, output_file,
+            device, dtype, load_kwargs, infer_kwargs, filtered_kwargs,
         )
 
         metadata_kwargs = dict(extra_kwargs)
@@ -496,11 +626,9 @@ def execute_task(request: TaskRequest) -> TaskResult:
         )
     finally:
         # Placement (and any out-of-memory fallback) only applies to this run.
-        if has_multi_gpu_override or placement_mode is not None:
-            _restore_env("HFTOOL_MULTI_GPU", previous_multi_gpu)
-        if placement_mode is not None:
-            _restore_env("HFTOOL_CPU_OFFLOAD", previous_cpu_offload)
-            _restore_env("HFTOOL_AUTO_PLACEMENT", previous_auto_placement)
+        # Unconditional: the video handler and the OOM ladder also change these for unplanned runs.
+        for env_name, env_value in previous_env.items():
+            _restore_env(env_name, env_value)
 
 
 def _restore_env(name: str, previous: Optional[str]) -> None:
@@ -511,13 +639,50 @@ def _restore_env(name: str, previous: Optional[str]) -> None:
         os.environ[name] = previous
 
 
+VIDEO_TASKS = frozenset({"text-to-video", "image-to-video"})
+
+
+def mark_gpu_pinned(gpu: Optional[str]) -> bool:
+    """Flag the run as pinned when the user chose exactly one GPU (not auto, all or a list)."""
+    if not gpu or gpu == "auto" or gpu == "all" or "," in gpu:
+        return False
+    os.environ[GPU_PINNED_ENV] = "1"
+    return True
+
+
+def pinned_video_offload_applies(resolved_task: str, gpu_adequate: Optional[bool], multi_gpu: bool) -> bool:
+    """True when a video model too large for its pinned GPU should run with model CPU offload."""
+    if resolved_task not in VIDEO_TASKS or gpu_adequate is not False or multi_gpu:
+        return False
+    return not os.environ.get("HFTOOL_CPU_OFFLOAD", "").strip()
+
+
+def explicit_video_offload_applies(resolved_task: str, gpu_adequate: Optional[bool], multi_gpu: bool) -> bool:
+    """True when a video model too large for its GPU runs with offload the user asked for."""
+    if resolved_task not in VIDEO_TASKS or gpu_adequate is not False or multi_gpu:
+        return False
+    return is_cpu_offload_requested()
+
+
+def apply_pinned_video_offload(resolved_task: str, gpu_adequate: Optional[bool], multi_gpu: bool) -> bool:
+    """Run a video model that does not fit its pinned GPU with model CPU offload.
+
+    Returns True when it changed the placement environment.
+    """
+    if not pinned_video_offload_applies(resolved_task, gpu_adequate, multi_gpu):
+        return False
+    os.environ["HFTOOL_CPU_OFFLOAD"] = "1"
+    os.environ["HFTOOL_AUTO_PLACEMENT"] = "1"
+    return True
+
+
 def apply_auto_placement(model_info, device: str, extra_kwargs: Dict[str, Any]):
     """Place one model automatically and return (device, placement mode).
 
     The chosen GPU also becomes torch's current device, so handlers that ask for a
     bare "cuda" device (rather than the index passed to them) land on it too.
     """
-    from hftool.core.device import plan_gpu_placement
+    from hftool.core.device import is_cpu_offload_disabled, plan_gpu_placement
 
     placement = plan_gpu_placement(model_info.min_vram_gb)
     selection = placement.selection
@@ -525,9 +690,9 @@ def apply_auto_placement(model_info, device: str, extra_kwargs: Dict[str, Any]):
         return device, None
     os.environ["HFTOOL_AUTO_PLACEMENT"] = "1"
     if placement.mode == "multi_gpu":
-        os.environ["HFTOOL_MULTI_GPU"] = "1"
+        os.environ.update({"HFTOOL_MULTI_GPU": "1", PLANNED_MULTI_GPU_ENV: "1"})
         return device, placement.mode
-    if placement.mode == "cpu_offload":
+    if placement.mode == "cpu_offload" and not is_cpu_offload_disabled():
         os.environ["HFTOOL_CPU_OFFLOAD"] = "1"
 
     extra_kwargs["_gpu_indices"] = [selection.gpu.index]
@@ -540,7 +705,7 @@ def apply_auto_placement(model_info, device: str, extra_kwargs: Dict[str, Any]):
     return device, placement.mode
 
 
-def _create_task_handler(task_name: str, task_config, device: str, dtype: Optional[str]):
+def create_task_handler(task_name: str, task_config, device: str, dtype: Optional[str]):
     """Create the appropriate task handler for a given task name."""
     if task_name == "text-to-image":
         from hftool.tasks.text_to_image import create_task
@@ -558,9 +723,15 @@ def _create_task_handler(task_name: str, task_config, device: str, dtype: Option
     elif task_name == "automatic-speech-recognition":
         from hftool.tasks.speech_to_text import create_task
         return create_task(device=device, dtype=dtype)
+    elif task_name == "vision-language":
+        from hftool.tasks.vision_language import create_task
+        return create_task(device=device, dtype=dtype)
     else:
         from hftool.tasks.transformers_generic import create_task
         return create_task(task_name=task_name, device=device, dtype=dtype)
+
+
+_create_task_handler = create_task_handler
 
 
 def _embed_output_metadata(

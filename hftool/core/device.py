@@ -9,11 +9,24 @@ Multi-GPU support includes:
 - Multi-GPU model parallelism for large models
 """
 
+import gc
 import glob
 import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, List, Optional, Sequence
+
+from hftool.utils.placement_env import (  # noqa: F401  (re-exported: existing imports keep working)
+    GPU_PINNED_ENV,
+    PLANNED_MULTI_GPU_ENV,
+    cpu_offload_setting,
+    is_cpu_offload_disabled,
+    is_cpu_offload_requested,
+    is_cpu_offload_value,
+    is_multi_gpu_disabled,
+    is_multi_gpu_value,
+)
 
 # Try to import torch, but allow the module to be imported without it
 try:
@@ -267,7 +280,8 @@ def get_optimal_dtype(device: Optional[str] = None):
     """Get the optimal dtype for the given device.
     
     Args:
-        device: Device string ("cuda", "mps", "cpu"). If None, auto-detect.
+        device: Device string ("cuda", "cuda:1", "mps", "cpu"). An index
+            suffix such as ":1" is accepted. If None, auto-detect.
     
     Returns:
         torch.dtype: Optimal dtype (bfloat16 preferred for modern GPUs)
@@ -275,16 +289,15 @@ def get_optimal_dtype(device: Optional[str] = None):
     if not _TORCH_AVAILABLE:
         raise RuntimeError("PyTorch is required for dtype selection")
     
-    if device is None:
-        device = detect_device()
-    
-    if device == "cuda":
+    device_type = (detect_device() if device is None else device).split(":", 1)[0]
+
+    if device_type == "cuda":
         info = get_device_info()
         if info.supports_bfloat16:
             return torch.bfloat16
         return torch.float16
     
-    elif device == "mps":
+    elif device_type == "mps":
         # MPS works best with float16
         return torch.float16
     
@@ -574,6 +587,11 @@ class GPUPlacement:
         return self.selection.format_message()
 
 
+def _can_shard() -> bool:
+    """False when the user turned sharding off (HFTOOL_MULTI_GPU=0) or asked for CPU offload."""
+    return not (is_multi_gpu_disabled() or is_cpu_offload_requested())
+
+
 def plan_gpu_placement(
     required_vram_gb: Optional[float] = None,
     *,
@@ -591,12 +609,36 @@ def plan_gpu_placement(
         free = gpu.free_vram_gb if gpu.free_vram_gb is not None else gpu.vram_gb
         return max(0.0, free - reserve - (display_penalty if gpu.has_display else 0.0))
 
-    if len(candidates) > 1 and sum(headroom(gpu) for gpu in candidates) >= required_vram_gb:
+    if _can_shard() and len(candidates) > 1 and sum(headroom(gpu) for gpu in candidates) >= required_vram_gb:
         return GPUPlacement("multi_gpu", selection)
     return GPUPlacement("cpu_offload", selection)
 
 
-_TRUTHY = {"1", "true", "yes", "balanced"}
+def count_discrete_gpus() -> int:
+    """Number of visible GPUs that are not integrated, the same set the video handler uses."""
+    if not _TORCH_AVAILABLE or not torch.cuda.is_available():
+        return 0
+    count = 0
+    for visible_index in range(torch.cuda.device_count()):
+        try:
+            is_integrated = getattr(torch.cuda.get_device_properties(visible_index), "is_integrated", False)
+        except Exception:
+            is_integrated = False  # get_all_gpus keeps unreadable devices out; counting is the safer bound
+        count += 0 if is_integrated is True else 1
+    return count
+
+
+def release_gpu_memory() -> None:
+    """Collect garbage and hand PyTorch's cached VRAM back to the driver.
+
+    The cache is only touched when torch is already imported and CUDA was initialised, so a
+    run that never used a GPU does not import torch or start a CUDA context here.
+    """
+    gc.collect()
+    loaded_torch = sys.modules.get("torch")
+    cuda = getattr(loaded_torch, "cuda", None)
+    if cuda is not None and cuda.is_initialized():
+        cuda.empty_cache()
 
 
 def is_out_of_memory(error: BaseException) -> bool:
@@ -614,6 +656,24 @@ def is_out_of_memory(error: BaseException) -> bool:
     return False
 
 
+def _shard_after_oom() -> Optional[str]:
+    """The ladder's sharding step: shard across every GPU when nothing else was asked for.
+
+    Marks the choice as the planner's (never the user's) so an explicit offload setting still wins later.
+    A run pinned to one GPU, or with sharding or offload set off by the user, never gets this step.
+    """
+    offload_setting = cpu_offload_setting(os.environ.get("HFTOOL_CPU_OFFLOAD"))
+    is_pinned = os.environ.get(GPU_PINNED_ENV) == "1"
+    gpu_count = count_discrete_gpus()
+    if is_pinned or is_multi_gpu_disabled() or is_multi_gpu_value(os.environ.get("HFTOOL_MULTI_GPU")):
+        return None
+    if (offload_setting and not is_cpu_offload_disabled()) or gpu_count < 2:
+        return None
+    os.environ["HFTOOL_MULTI_GPU"] = "1"
+    os.environ[PLANNED_MULTI_GPU_ENV] = "1"
+    return f"Out of VRAM on one GPU; retrying with the model sharded across {gpu_count} GPUs."
+
+
 def escalate_placement_after_oom(error: BaseException) -> Optional[str]:
     """Move to the next placement after an out-of-memory error, if auto placement is on.
 
@@ -623,15 +683,15 @@ def escalate_placement_after_oom(error: BaseException) -> Optional[str]:
     """
     if os.environ.get("HFTOOL_AUTO_PLACEMENT") != "1" or not is_out_of_memory(error):
         return None
-    multi_gpu = os.environ.get("HFTOOL_MULTI_GPU", "").lower() in _TRUTHY
-    cpu_offload = os.environ.get("HFTOOL_CPU_OFFLOAD", "").lower()
-    gpu_count = torch.cuda.device_count() if _TORCH_AVAILABLE and torch.cuda.is_available() else 0
-
-    if not multi_gpu and not cpu_offload and gpu_count > 1:
-        os.environ["HFTOOL_MULTI_GPU"] = "1"
-        return f"Out of VRAM on one GPU; retrying with the model sharded across {gpu_count} GPUs."
-    if cpu_offload not in {"1", "2", "true", "yes"}:
+    sharded_message = _shard_after_oom()
+    if sharded_message:
+        return sharded_message
+    if is_cpu_offload_disabled():
+        return None  # an explicit HFTOOL_CPU_OFFLOAD=0 rules out every offload step
+    cpu_offload = cpu_offload_setting(os.environ.get("HFTOOL_CPU_OFFLOAD"))
+    if not is_cpu_offload_value(cpu_offload):
         os.environ.pop("HFTOOL_MULTI_GPU", None)
+        os.environ.pop(PLANNED_MULTI_GPU_ENV, None)
         os.environ["HFTOOL_CPU_OFFLOAD"] = "1"
         return "Out of VRAM; retrying with model parts offloaded to system RAM."
     if cpu_offload != "2":
@@ -761,7 +821,7 @@ def get_multi_gpu_kwargs(
     multi_gpu_env = os.environ.get("HFTOOL_MULTI_GPU", "").lower()
 
     # Explicit enable (set by CLI when user selects --gpu all)
-    if multi_gpu_env in ("1", "true", "yes", "balanced"):
+    if is_multi_gpu_value(multi_gpu_env):
         use_multi_gpu = True
     # Explicit disable OR not set (default is OFF)
     else:

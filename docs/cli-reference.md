@@ -35,7 +35,7 @@ Options:
 Commands:
   setup     Run interactive PyTorch setup wizard
   config    View and manage configuration (show, init, edit)
-  docker    Manage Docker-based execution (setup, status, build, run)
+  docker    Manage Docker-based execution (setup, status, build, run, cleanup)
   models    List available models for tasks
   download  Download models from HuggingFace Hub
   status    Show download status and disk usage
@@ -75,11 +75,10 @@ hftool -t <task> -i <input> [-m <model>] [-o <output>] [-- extra_args]
 | `HFTOOL_AUTO_DOWNLOAD` | Auto-download models without prompting | `0` (disabled) |
 | `HFTOOL_AUTO_OPEN` | Auto-open output files | `auto` (media files only) |
 | `HFTOOL_GPU` | GPU selection: `auto`, `all`, `0`, `1`, `0,1` | (none) |
-| `HFTOOL_MULTI_GPU` | Multi-GPU mode: `1`/`balanced` enables; unset stays single-GPU | disabled |
-| `HFTOOL_CPU_OFFLOAD` | CPU offload: `1` model offload, `2` sequential offload | disabled |
+| `HFTOOL_MULTI_GPU` | Multi-GPU mode: `1`/`balanced` enables; unset lets placement decide | automatic |
 | `HFTOOL_ATTENTION_BACKEND` | Optional Diffusers attention backend; native SDPA is default | (none) |
 | `HFTOOL_TORCH_COMPILE` | Opt in to `torch.compile`; cold/warm timing differs | `0` |
-| `HFTOOL_CPU_OFFLOAD` | CPU offload level: `0` disabled, `1` model, `2` sequential | (none) |
+| `HFTOOL_CPU_OFFLOAD` | CPU offload level: `0` disabled, `1` model, `2` sequential | automatic |
 | `HFTOOL_ROCM_PATH` | Path to ROCm libraries (e.g., Ollama's bundled ROCm) | (none) |
 | `HSA_OVERRIDE_GFX_VERSION` | AMD GPU architecture override (e.g., `11.0.0` for RX 7900) | (none) |
 | `HF_TOKEN` | HuggingFace token for gated models | (none) |

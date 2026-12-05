@@ -14,8 +14,16 @@ Complete reference for all environment variables supported by hftool.
 | `HFTOOL_QUIET` | `0` | Suppress output |
 | `HFTOOL_GPU` | `auto` | GPU selection |
 | `HFTOOL_MULTI_GPU` | `0` | Multi-GPU mode |
-| `HFTOOL_CPU_OFFLOAD` | `0` | CPU offload level |
+| `HFTOOL_CPU_OFFLOAD` | unset | CPU offload level (`0` forbids offload) |
 | `HF_TOKEN` | (none) | HuggingFace API token |
+| `HFTOOL_DOCKER_IMAGE` | (none) | Docker image to use, overriding all other image settings |
+| `HFTOOL_DOCKER_IMAGE_SOURCE` | `auto` | `auto`, `local` or `registry` |
+| `HFTOOL_DOCKER_REGISTRY_IMAGE` | catalog value | Registry image name without tag |
+| `HFTOOL_HUB_SEARCH_LIMIT` | `30` | Results per Find search |
+| `HFTOOL_HUB_VRAM_OVERHEAD_FACTOR` | `1.2` | Multiplier for estimated VRAM of Hub models |
+| `HFTOOL_DOWNLOAD_PROGRESS_POLL_SECONDS` | `1.0` | Download progress refresh interval |
+| `HFTOOL_ENVIRONMENT_RUNNER_LOG_TAIL_LINES` | `20` | Worker output lines kept for an environment error message |
+| `HFTOOL_CUSTOM_MODELS_MIN_SIZE_GB` | `0.1` | Smallest size recorded for a Hub-installed model |
 
 ---
 
@@ -99,6 +107,53 @@ export HFTOOL_INTERACTIVE=1  # interactive wizard mode
 
 ---
 
+## Docker Image Settings
+
+### HFTOOL_DOCKER_IMAGE
+
+Exact image reference used by `hftool docker run`, `hftool tui` and
+`hftool docker pull/update`. Use it to pin a version tag, for example
+`HFTOOL_DOCKER_IMAGE=ghcr.io/zb-ss/hftool:rocm-0.10.4`. Config equivalent:
+`[docker] image`.
+
+### HFTOOL_DOCKER_IMAGE_SOURCE
+
+`auto` (default) builds locally in a source checkout and pulls the published
+image otherwise. `local` always uses the locally built image, `registry`
+always uses the published one.
+
+### HFTOOL_DOCKER_REGISTRY_IMAGE
+
+Registry image name (without tag) used when the source is `registry`.
+
+### HFTOOL_DOCKER_STOP_TIMEOUT_SECONDS
+
+Seconds a container gets to exit after SIGTERM before Docker kills it, when hftool stops it (an interrupt or failure of
+`hftool docker run` / `hftool tui`, or `hftool docker cleanup`). Default `10`. Config equivalent:
+`[docker] stop_timeout_seconds`.
+
+## Hub Search and Downloads
+
+### HFTOOL_HUB_SEARCH_LIMIT
+
+Maximum number of results shown by a Find search.
+
+### HFTOOL_HUB_VRAM_OVERHEAD_FACTOR
+
+Factor applied to a model's weight size to estimate the VRAM it needs.
+
+### HFTOOL_DOWNLOAD_PROGRESS_POLL_SECONDS
+
+Seconds between download progress updates in the TUI.
+
+### HFTOOL_ENVIRONMENT_RUNNER_LOG_TAIL_LINES
+
+Number of trailing output lines of an isolated environment worker included in its error message.
+
+### HFTOOL_CUSTOM_MODELS_MIN_SIZE_GB
+
+Smallest `size_gb` recorded for a model installed from the Hub, so an unknown size never reads as zero.
+
 ## GPU Configuration
 
 ### HFTOOL_GPU
@@ -125,7 +180,10 @@ export HFTOOL_MULTI_GPU=1         # distribute across GPUs
 export HFTOOL_MULTI_GPU=balanced  # same as 1
 ```
 
-**Automatic:** Set when using `--gpu all`
+**Automatic:** Set when using `--gpu all`. When automatic placement shards a model it also sets the internal marker
+`HFTOOL_PLANNED_MULTI_GPU=1` (do not set it yourself); the marker is what tells your own `HFTOOL_MULTI_GPU=1` apart
+from the planner's choice, including inside Docker. An explicit `0` is honoured: automatic placement and the out-of-memory
+retries never shard the model across GPUs, they offload to system RAM instead.
 
 **Use case:** Large models like HunyuanVideo that exceed single GPU VRAM
 
@@ -134,7 +192,7 @@ export HFTOOL_MULTI_GPU=balanced  # same as 1
 CPU offload level for memory-constrained systems.
 
 ```bash
-export HFTOOL_CPU_OFFLOAD=0  # disabled (default)
+export HFTOOL_CPU_OFFLOAD=0  # explicitly disabled; never offload, even automatically
 export HFTOOL_CPU_OFFLOAD=1  # model CPU offload
 export HFTOOL_CPU_OFFLOAD=2  # sequential CPU offload (slower, less VRAM)
 ```
@@ -142,6 +200,26 @@ export HFTOOL_CPU_OFFLOAD=2  # sequential CPU offload (slower, less VRAM)
 **Level 1 (model offload):** Moves entire model components to CPU when not in use. Good balance of speed and memory.
 
 **Level 2 (sequential offload):** Moves individual layers to CPU. Slowest but uses least VRAM.
+
+Unset, automatic placement may choose offload when a model does not fit. An explicit `0` (or `false`/`no`) is honoured by automatic placement and by the out-of-memory retries: nothing is offloaded, and a model that does not fit fails with an out-of-memory error and a suggestion. `1` is model offload and `2` is sequential offload. Sequential offload is otherwise used only as a last resort after out-of-memory retries. An explicit `1` or `2` also rules out automatic sharding across GPUs, and it wins over sharding that automatic placement chose by itself (your own `HFTOOL_MULTI_GPU=1` or `--gpu all` still takes precedence, also inside Docker, where only sharding the host planner chose is marked as automatic). Batch and benchmark runs follow these placement variables and do not plan placement on their own.
+
+**Docker:** `hftool docker run` and `hftool tui` forward your explicit `HFTOOL_CPU_OFFLOAD`, `HFTOOL_MULTI_GPU`,
+`HFTOOL_OFFLOAD_MEMORY_*` and `HFTOOL_VIDEO_PLACEMENT_*` values to the container (other variables are not forwarded,
+and invalid values are dropped). The host planner honours them as well. Without them the planner sets
+`HFTOOL_CPU_OFFLOAD=1` itself only when it chose offload.
+
+### Video offload RAM check
+
+Before CPU offload, hftool refuses video runs that would spill into swap. Defaults come from the model catalog.
+
+```bash
+export HFTOOL_OFFLOAD_MEMORY_MODEL_RAM_FACTOR=1.2             # RAM needed as a multiple of the model files
+export HFTOOL_OFFLOAD_MEMORY_MIN_AVAILABLE_AFTER_LOAD_GB=8.0  # RAM kept free for the system
+export HFTOOL_OFFLOAD_MEMORY_MAX_SWAP_SPILL_GB=4.0            # swap spill allowed before refusing
+export HFTOOL_VIDEO_PLACEMENT_SHARD_WORKING_RESERVE_GB=4.0    # VRAM kept free per GPU when sharding a video model
+export HFTOOL_VIDEO_PLACEMENT_SHARD_MIN_BUDGET_GB=1.0         # GPUs with a smaller weight budget are skipped
+export HFTOOL_VIDEO_PLACEMENT_DECODE_MIN_TILE_PX=64           # smallest VAE tile edge (pixels) the decode retry may use
+```
 
 ---
 
