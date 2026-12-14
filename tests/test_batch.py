@@ -243,8 +243,12 @@ class TestBatch:
         from click.testing import CliRunner
         from hftool.cli.main import main
 
+        f1 = tmp_path / "one.txt"
+        f2 = tmp_path / "two.txt"
+        f1.write_text("first")
+        f2.write_text("second")
         batch_txt = tmp_path / "inputs.txt"
-        batch_txt.write_text("first prompt\nsecond prompt\n")
+        batch_txt.write_text(f"{f1}\n{f2}\n")
 
         batch_json = tmp_path / "inputs.json"
         batch_json.write_text(json.dumps([
@@ -261,8 +265,8 @@ class TestBatch:
 
         res_txt = runner.invoke(main, ["-t", "t2i", "--batch", str(batch_txt), "--dry-run"])
         assert res_txt.exit_code == 0, res_txt.output
-        assert "Dry run: first prompt" in res_txt.output
-        assert "Dry run: second prompt" in res_txt.output
+        assert f"Dry run: {f1}" in res_txt.output
+        assert f"Dry run: {f2}" in res_txt.output
         assert "2 succeeded, 0 failed" in res_txt.output
 
         res_json = runner.invoke(main, ["-t", "t2i", "--batch-json", str(batch_json), "--dry-run"])
