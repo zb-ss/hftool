@@ -1,173 +1,200 @@
 # CLI Reference
 
-> [Back to README](../README.md)
+> [Back to docs index](README.md)
 
-## Table of Contents
-- [Main Command](#main-command)
-- [Task Aliases](#task-aliases)
-- [Environment Variables](#environment-variables)
-- [Passing Model-Specific Arguments](#passing-model-specific-arguments)
-- [Configuration File](#configuration-file)
+Run `hftool <command> --help` for the full help of a command.
 
----
-
-## Main Command
-
-```
-Usage: hftool [OPTIONS] COMMAND [ARGS]...
-
-Options:
-  -t, --task TEXT         Task to perform
-  -m, --model TEXT        Model name/path (uses task default if omitted)
-  -i, --input TEXT        Input data: text, file path, @ reference, @? for interactive
-  -o, --output-file TEXT  Output file path (auto-generated if omitted)
-  -d, --device TEXT       Device: auto, cuda, mps, cpu (default: auto)
-  -g, --gpu TEXT          GPU selection: auto, all, 0, 1, 0,1 (multi-GPU)
-  --dtype TEXT            Data type: bfloat16, float16, float32
-  --seed INTEGER          Random seed for reproducible generation
-  --interactive           Interactive mode for complex inputs (JSON builder)
-  --dry-run               Preview operation without executing
-  --open / --no-open      Open output with default app (auto for media files)
-  --list-tasks            List all available tasks and aliases
-  -v, --verbose           Show detailed progress
-  --help                  Show this message and exit
-
-Commands:
-  setup     Run interactive PyTorch setup wizard
-  config    View and manage configuration (show, init, edit)
-  docker    Manage Docker-based execution (setup, status, build, run, cleanup)
-  models    List available models for tasks
-  download  Download models from HuggingFace Hub
-  status    Show download status and disk usage
-  clean     Delete downloaded models
-  history   View and manage command history (--rerun, --clear)
-  run       Run a task (alternative to -t flag)
-```
-
-### Basic Syntax
+## Running a Task
 
 ```bash
-hftool -t <task> -i <input> [-m <model>] [-o <output>] [-- extra_args]
+hftool -t <task> -i <input> [-m <model>] [-o <output>] [-- model_args]
 ```
 
----
+| Option | Description |
+|--------|-------------|
+| `-t, --task` | Task name or alias |
+| `-m, --model` | Model name or path (task default if omitted) |
+| `-i, --input` | Text, file path, or [`@` file reference](features.md#file-picker) |
+| `-o, --output-file` | Output path (auto-generated if omitted) |
+| `-d, --device` | `auto` (default), `cuda`, `mps`, `cpu` |
+| `-g, --gpu` | `auto`, `all`, `0`, `1`, `0,1`; see [GPU placement](gpu-placement.md) |
+| `--dtype` | `bfloat16`, `float16`, `float32` |
+| `--seed` | Random seed |
+| `--interactive` | JSON input builder |
+| `-I, --interactive-wizard` | Full interactive wizard |
+| `--dry-run` | Preview without downloading or loading |
+| `--batch` | Directory, or text file listing input files |
+| `--batch-output-dir` | Output directory for `--batch` |
+| `--open / --no-open` | Open the output file, or don't |
+| `-q, --quiet` | Quiet mode |
+| `--json` | Print the result as JSON |
+| `--embed-metadata / --no-embed-metadata` | Embed generation metadata (default: on) |
+| `-v, --verbose` | Verbose output |
+| `--list-tasks` | List tasks and aliases |
 
-## Task Aliases
+`hftool run` is the subcommand form. It takes `-t`, `-m`, `-i`, `-o`, `-d`, `-g`, `--dtype`, `--seed`,
+`--interactive`, `--dry-run` and `--open/--no-open`.
 
-| Alias | Full Name |
-|-------|-----------|
+### Task aliases
+
+| Alias | Task |
+|-------|------|
 | `t2i` | text-to-image |
 | `i2i`, `img2img` | image-to-image |
 | `t2v` | text-to-video |
 | `i2v` | image-to-video |
-| `vo` | voiceover |
 | `tts` | text-to-speech |
-| `asr`, `stt` | automatic-speech-recognition |
+| `asr`, `stt`, `speech-to-text` | automatic-speech-recognition |
+| `vo` | voiceover |
+| `vlm` | [vision-language](vision-language.md) |
 | `llm` | text-generation |
 
----
+### Model arguments and seeds
 
-## Environment Variables
-
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `HFTOOL_MODELS_DIR` | Custom models storage directory | `~/.hftool/models/` |
-| `HFTOOL_AUTO_DOWNLOAD` | Auto-download models without prompting | `0` (disabled) |
-| `HFTOOL_AUTO_OPEN` | Auto-open output files | `auto` (media files only) |
-| `HFTOOL_GPU` | GPU selection: `auto`, `all`, `0`, `1`, `0,1` | (none) |
-| `HFTOOL_MULTI_GPU` | Multi-GPU mode: `1`/`balanced` enables; unset lets placement decide | automatic |
-| `HFTOOL_ATTENTION_BACKEND` | Optional Diffusers attention backend; native SDPA is default | (none) |
-| `HFTOOL_TORCH_COMPILE` | Opt in to `torch.compile`; cold/warm timing differs | `0` |
-| `HFTOOL_CPU_OFFLOAD` | CPU offload level: `0` disabled, `1` model, `2` sequential | automatic |
-| `HFTOOL_ROCM_PATH` | Path to ROCm libraries (e.g., Ollama's bundled ROCm) | (none) |
-| `HSA_OVERRIDE_GFX_VERSION` | AMD GPU architecture override (e.g., `11.0.0` for RX 7900) | (none) |
-| `HF_TOKEN` | HuggingFace token for gated models | (none) |
-
----
-
-## Passing Model-Specific Arguments
-
-Use `--` to pass additional arguments to the underlying model:
+Arguments after `--` go to the model:
 
 ```bash
-hftool -t t2i -i "A cat" -o cat.png \
-       -- --num_inference_steps 20 --guidance_scale 7.5 --seed 42
+hftool -t t2i -i "A cat" -o cat.png -- --num_inference_steps 20 --guidance_scale 7.5
 ```
 
----
+A top-level `--seed` wins over a `--seed` passed after `--`. Without either, a random seed is drawn.
 
-## Configuration File
+### Opening output files
 
-hftool supports persistent configuration via TOML files for convenience.
+Native runs open image, audio and video output; `HFTOOL_AUTO_OPEN` changes that.
+`hftool docker run` opens the `-o` file on the host after a successful run unless you pass `--no-open`.
 
-### Config Priority
+Settings can also come from [config files](configuration.md) and [environment variables](environment.md).
 
-Settings are applied in this order (highest to lowest):
-1. **CLI arguments** - `hftool -t t2i --device cuda`
-2. **Environment variables** - `HFTOOL_DEVICE=cuda`
-3. **Project config** - `./.hftool/config.toml` (current directory)
-4. **User config** - `~/.hftool/config.toml` (home directory)
-5. **Built-in defaults**
+## tui
 
-### Config Commands
+Starts the [terminal UI](tui.md). It runs in Docker by default.
+
+| Option | Description |
+|--------|-------------|
+| `--native` | Run without Docker (needs local dependencies) |
+| `-g, --gpu` | GPU selection |
+
+## docker
+
+See the [Docker guide](docker.md).
+
+| Command | Options | Description |
+|---------|---------|-------------|
+| `docker status` | | Docker, hardware and image status |
+| `docker setup` | `--mode docker\|native` | Setup wizard, or set the mode directly |
+| `docker pull` | `-p rocm\|cuda\|cpu` | Pull the published image |
+| `docker build` | `-p rocm\|cuda\|cpu`, `-f`, `--no-cache` | Build the image |
+| `docker update` | | Pull, or rebuild a local image |
+| `docker run -- <args>` | `-g, --gpu` | Run hftool in the container |
+| `docker cleanup` | `-y` | Stop hftool containers still running |
 
 ```bash
-# View current configuration
-hftool config show
-
-# Create default config file
-hftool config init
-
-# Edit config in your $EDITOR
-hftool config edit
+hftool docker run -- -t t2i -i "A cat" -o cat.png
 ```
 
-### Config File Structure
+## models, download, info, status, clean
 
-```toml
-# ~/.hftool/config.toml
+See [model management](models.md).
 
-[defaults]
-device = "cuda"          # Device to use: auto, cuda, mps, cpu
-dtype = "bfloat16"       # Data type: bfloat16, float16, float32
-auto_open = true         # Auto-open output files
-verbose = false          # Verbose output
+| Command | Option | Description |
+|---------|--------|-------------|
+| `models` | `-t, --task` | Filter by task |
+| | `-d, --downloaded` | Only downloaded models |
+| | `--json` | JSON output |
+| `download` | `-t, --task` | Download the task's default model |
+| | `-m, --model` | Short name or repo ID |
+| | `--all` | Default models of all tasks |
+| | `-f, --force` | Download again |
+| | `--resume / --no-resume` | Resume partial downloads (default: on) |
+| `info <model>` | `--json` | Model details |
+| `status` | | Models directory, downloads, disk usage |
+| `clean` | `-m, --model` | Delete a model (repeatable) |
+| | `--all` | Delete all downloaded models |
+| | `-s, --select` | Interactive selection (also the default) |
+| | `-y, --yes` | Skip confirmation |
 
-[text-to-image]
-model = "z-image-turbo"  # Default model for this task
-num_inference_steps = 9
-guidance_scale = 0.0
-width = 1024
-height = 1024
+## env
 
-[text-to-speech]
-model = "kokoro"           # Fast lightweight default (was bark-small)
-sample_rate = 24000
+Manages [isolated environments](models.md#isolated-environments).
 
-[automatic-speech-recognition]
-model = "whisper-large-v3"
-return_timestamps = true
+| Command | Option | Description |
+|---------|--------|-------------|
+| `env list` | | Name, fingerprint, size, state |
+| `env remove <name>` | `--stale` | Only stale or incomplete directories |
+| | `-y, --yes` | Skip confirmation |
 
-[aliases]
-# Custom model aliases for convenience
-fast-image = "Tongyi-MAI/Z-Image-Turbo"
-quality-image = "black-forest-labs/FLUX.1-dev"
-my-whisper = "openai/whisper-large-v3"
+## voiceover
 
-[paths]
-models_dir = "~/.hftool/models"
-output_dir = "~/ai-outputs"
-history_file = "~/.hftool/history.json"
-```
+See the [voiceover guide](voiceover.md). Pick one of `--auto`, `--revoice` or `--script`.
 
-### Example Usage
+| Option | Description |
+|--------|-------------|
+| `--auto` | Video to narration (VLM analysis, then TTS) |
+| `--revoice` | Re-voice existing narration |
+| `-s, --script` | SRT or JSON script file |
+| `-v, --video` | Input video |
+| `-o, --output` | Output file (required): `.mp4` with video, `.wav` without |
+| `--tts-model` | `kokoro` (default), `phonon`, `chatterbox` |
+| `--voice` | Voice name (default: the model's voice) |
+| `--voice-ref` | Reference audio for cloning (Chatterbox) |
+| `--exaggeration` | Chatterbox emotion control (default 0.4) |
+| `--keep-audio` | Duck the original audio instead of removing it |
+| `--normalize-script` | Strip caption markup before TTS |
+| `--fit-narration` | Prevent overlap and extend the video tail to fit speech |
+| `--segments-dir` | Directory for segment WAV files |
+| `--vlm-model` | Local name, or `openai/...`, `google/...` |
+| `--style` | `tutorial`, `presentation`, `demo`, `casual`, `formal` |
+| `--scene-threshold` | Scene detection sensitivity (default 3.0) |
+| `--no-scene-grouping` | Use raw visual cuts |
+| `--no-edit` | Skip the script editor |
+| `--save-script` | Save the generated script |
+| `-d, --device`, `--dtype` | Device and data type |
+
+## history
+
+Records command-line task runs. TUI and `voiceover` runs are not recorded.
+
+| Option | Description |
+|--------|-------------|
+| `-n, --limit` | Entries to show (default 10) |
+| `--rerun ID` | Run an entry again, after confirmation |
+| `--clear` | Clear history, after confirmation |
+| `--json` | JSON output |
+
+History is stored in `history.json` in the [config directory](configuration.md#config-directory-and-files).
+
+## benchmark
+
+Runs real inference and reports load time, inference time and VRAM.
+
+| Option | Description |
+|--------|-------------|
+| `-t, --task`, `-m, --model` | What to benchmark |
+| `--all` | All downloaded models |
+| `--skip-large` | Skip models over 15 GB |
+| `-d, --device`, `--dtype` | Device and data type |
+| `--json` | JSON output |
+
+## completion
 
 ```bash
-# With config file setting device=cuda and model=z-image-turbo
-hftool -t t2i -i "A cat in space" -o cat.png
-# Uses cuda device and z-image-turbo from config
-
-# Override config with CLI args
-hftool -t t2i -i "A cat" -o cat.png --device cpu -m sdxl
-# Uses cpu device and sdxl model (CLI overrides config)
+hftool completion bash        # print the script (bash, zsh, fish)
+hftool completion --install   # detect the shell and install
 ```
+
+Restart the shell afterwards.
+
+## doctor
+
+Checks Python, PyTorch, GPU, ffmpeg, network, optional features and config files.
+
+| Option | Description |
+|--------|-------------|
+| `--json` | JSON output |
+
+Exit codes: 0 = passed, 1 = warnings, 2 = errors.
+
+## setup
+
+`hftool setup` detects your hardware and installs or reinstalls the matching PyTorch build.
