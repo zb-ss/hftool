@@ -57,6 +57,7 @@ See [`.env.example`](../.env.example) for a template.
 | `HFTOOL_DOWNLOAD_SOURCE_TIMEOUT_SECONDS` | `120` | Environment source archive timeout |
 | `HFTOOL_ENVIRONMENT_RUNNER_LOG_TAIL_LINES` | `20` | Log lines kept for environment errors |
 | `HFTOOL_CUSTOM_MODELS_MIN_SIZE_GB` | `0.1` | Smallest size recorded for a Hub model |
+| `HF_XET_HIGH_PERFORMANCE` | unset | `1` enables high-performance Xet downloads in `huggingface_hub` (forwarded to Docker along with other `HF_XET_*` variables) |
 
 ## Placement and Offload
 
