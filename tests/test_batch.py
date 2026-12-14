@@ -237,3 +237,36 @@ class TestBatch:
         assert calls[1]["input_data"] == "second prompt"
         assert calls[1]["output_file"] == str(tmp_path / "two.png")
         assert calls[1]["steps"] == 25
+
+    def test_batch_and_batch_json_dry_run_without_input_flag(self, tmp_path, monkeypatch):
+        """--batch and --batch-json should honor --dry-run and not require -i."""
+        from click.testing import CliRunner
+        from hftool.cli.main import main
+
+        batch_txt = tmp_path / "inputs.txt"
+        batch_txt.write_text("first prompt\nsecond prompt\n")
+
+        batch_json = tmp_path / "inputs.json"
+        batch_json.write_text(json.dumps([
+            {"input": "json one"},
+            {"input": "json two"},
+        ]))
+
+        monkeypatch.setattr(
+            "hftool.core.batch.process_batch",
+            lambda *a, **kw: (_ for _ in ()).throw(AssertionError("process_batch should not run on --dry-run")),
+        )
+
+        runner = CliRunner()
+
+        res_txt = runner.invoke(main, ["-t", "t2i", "--batch", str(batch_txt), "--dry-run"])
+        assert res_txt.exit_code == 0, res_txt.output
+        assert "Dry run: first prompt" in res_txt.output
+        assert "Dry run: second prompt" in res_txt.output
+        assert "2 succeeded, 0 failed" in res_txt.output
+
+        res_json = runner.invoke(main, ["-t", "t2i", "--batch-json", str(batch_json), "--dry-run"])
+        assert res_json.exit_code == 0, res_json.output
+        assert "Processing: json one" in res_json.output
+        assert "Processing: json two" in res_json.output
+        assert "2 succeeded, 0 failed" in res_json.output

@@ -287,7 +287,7 @@ def run_task_command(
                             seed=seed,
                             interactive=False,
                             verbose=False,  # Suppress verbose for batch
-                            quiet=True,  # Suppress output
+                            quiet=not dry_run,  # Suppress output unless previewing
                             output_json=False,
                             embed_metadata=embed_metadata,
                             open_output=False,  # Don't open files in batch
@@ -343,18 +343,51 @@ def run_task_command(
                 }
                 output_extension = output_ext_map.get(task_config.output_type, ".out")
 
-                # Process batch
-                results, success_count, failure_count = process_batch(
-                    task=task,
-                    inputs=inputs,
-                    model=model,
-                    device=device,
-                    dtype=dtype,
-                    output_dir=batch_output_dir,
-                    output_extension=output_extension,
-                    extra_kwargs=extra_kwargs,
-                    verbose=not quiet and not output_json,
-                )
+                if dry_run:
+                    success_count = 0
+                    failure_count = 0
+                    for i, inp in enumerate(inputs):
+                        if not quiet and not output_json:
+                            click.echo(f"[{i+1}/{len(inputs)}] Dry run: {inp}")
+                        try:
+                            run_task_command(
+                                ctx=ctx,
+                                task=task,
+                                model=model,
+                                input_data=inp,
+                                output_file=None,
+                                device=device,
+                                dtype=dtype,
+                                seed=seed,
+                                interactive=False,
+                                verbose=False,
+                                quiet=quiet,
+                                output_json=False,
+                                embed_metadata=embed_metadata,
+                                open_output=False,
+                                gpu=gpu,
+                                dry_run=True,
+                                _skip_batch=True,
+                            )
+                            success_count += 1
+                        except Exception as e:
+                            failure_count += 1
+                            if not quiet and not output_json:
+                                click.echo(click.style(f"  ✗ Failed: {e}", fg="red"), err=True)
+                    results = []
+                else:
+                    # Process batch
+                    results, success_count, failure_count = process_batch(
+                        task=task,
+                        inputs=inputs,
+                        model=model,
+                        device=device,
+                        dtype=dtype,
+                        output_dir=batch_output_dir,
+                        output_extension=output_extension,
+                        extra_kwargs=extra_kwargs,
+                        verbose=not quiet and not output_json,
+                    )
 
                 # Print summary
                 if not quiet and not output_json:
