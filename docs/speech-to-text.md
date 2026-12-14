@@ -1,26 +1,26 @@
 # Speech-to-Text (ASR)
 
-> [Back to README](../README.md) | [All Tasks](../README.md#supported-tasks)
+> [Back to docs index](README.md)
 
-Transcribe audio with Whisper:
+Transcribe audio with Whisper. The output is plain text.
 
 ```bash
-# Basic transcription
 hftool -t asr -i recording.wav -o transcript.txt
-
-# With specific model
-hftool -t asr -m openai/whisper-large-v3 -i podcast.mp3 -o transcript.txt
-
-# With timestamps (outputs JSON)
-hftool -t asr -i interview.wav -o transcript.json \
-       -- --return_timestamps true
-
-# Generate SRT subtitles
-hftool -t asr -i video_audio.wav -o subtitles.srt \
-       -- --return_timestamps true --format srt
+hftool -t asr -m whisper-small -i podcast.mp3 -o transcript.txt
 ```
 
-**Supported models:**
-- `openai/whisper-large-v3` (best quality)
-- `openai/whisper-medium`
-- `openai/whisper-small` (fastest)
+Accepted formats: WAV, MP3, FLAC, OGG, M4A, WebM.
+
+In the [TUI](tui.md), open the speech-to-text task and pick the audio file.
+
+## Models
+
+| Short name | Download |
+|------------|----------|
+| `whisper-large-v3` (default) | 3.1 GB |
+| `whisper-large-v3-turbo` | 1.6 GB |
+| `whisper-medium` | 1.5 GB |
+| `whisper-small` | 0.5 GB |
+| `whisper-base` | 0.15 GB |
+
+To replace the narration of a video, see [re-voice](voiceover.md#re-voice).

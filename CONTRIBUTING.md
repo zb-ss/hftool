@@ -5,61 +5,64 @@ Thank you for your interest in contributing to hftool! This guide will help you 
 ## Development Setup
 
 ```bash
-# Clone the repository
 git clone https://github.com/zb-ss/hftool.git
 cd hftool
+python3 -m venv .venv
+.venv/bin/pip install -e ".[dev,all]"
 
-# Install PyTorch for your platform first:
-# NVIDIA: pip install torch torchvision torchaudio
-# AMD ROCm: pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/rocm6.2
-# CPU only: pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu
+# Replace the default PyTorch build if needed:
+# AMD ROCm: .venv/bin/pip install --force-reinstall torch torchvision torchaudio --index-url https://download.pytorch.org/whl/rocm10.0
+# CPU only: .venv/bin/pip install --force-reinstall torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu
 
-# Install hftool in development mode
-pip install -e ".[dev,all]"
-
-# Run tests
-pytest tests/ -v
+# Run the tests
+.venv/bin/pytest tests/ -q
 ```
+
+In a source checkout, `hftool docker build` builds the image locally
+(`hftool:rocm`, `hftool:cuda` or `hftool:cpu`) from `docker/`, and `hftool tui`
+and `hftool docker run` use that local image.
 
 ## Adding a New Model
 
-Adding a new model to hftool is straightforward. Here's how:
+Models are defined in the packaged catalog, `hftool/catalog/models-v1.toml`.
+hftool validates the catalog when it loads it.
 
-### Step 1: Add to Model Registry
+### Step 1: Add a Catalog Entry
 
-Edit `hftool/core/models.py` and add your model to the appropriate task in `MODEL_REGISTRY`:
+Add a table under the task the model belongs to. Copy a similar entry and
+adjust it, for example:
 
-```python
-MODEL_REGISTRY: Dict[str, Dict[str, ModelInfo]] = {
-    "text-to-image": {
-        # Add your model here
-        "your-model-name": ModelInfo(
-            repo_id="organization/model-name",  # HuggingFace repo ID
-            name="Your Model Name",              # Human-readable name
-            model_type=ModelType.DIFFUSERS,      # DIFFUSERS, TRANSFORMERS, or CUSTOM
-            size_gb=5.0,                         # Approximate download size
-            is_default=False,                    # Set True if this should be the default
-            description="Brief description",     # Shown in `hftool models`
-            # Optional fields:
-            pip_dependencies=["some-package"],   # Auto-installed when model is used
-            ignore_patterns=["*.bin"],           # Files to skip during download
-            metadata={"key": "value"},           # Model-specific settings
-        ),
-    },
-}
+```toml
+[tasks."text-to-image".models."your-model"]
+repo_id = "organization/model-name"
+revision = "<full commit hash on the Hugging Face Hub>"
+name = "Your Model"
+model_type = "diffusers"          # diffusers, transformers or custom
+size_gb = 9.7                     # download size after the ignore patterns
+default = false
+description = "One line shown in `hftool models`"
+status = "standard"               # recommended, standard, legacy or experimental
+license = "Apache-2.0"
+commercial_use = true
+min_vram_gb = 10.0
+recommended_vram_gb = 12.0
+dtype = "bfloat16"
+pipeline_class = "YourPipeline"   # when DiffusionPipeline cannot pick it
+dependencies = ["diffusers>=0.40.0"]
+
+[tasks."text-to-image".models."your-model".inference]
+num_inference_steps = 20
 ```
+
+Pin `revision` to a commit so every user downloads the same files.
 
 ### Step 2: Test Your Model
 
 ```bash
-# List models to verify it appears
-hftool models -t text-to-image
-
-# Download the model
-hftool download -t text-to-image -m your-model-name
-
-# Test inference
-hftool -t t2i -m your-model-name -i "A test prompt" -o test.png
+pytest tests/test_model_catalog.py -q     # catalog validation
+hftool models -t text-to-image            # the model is listed
+hftool -t t2i -m your-model -i "A test prompt" --dry-run
+hftool -t t2i -m your-model -i "A test prompt" -o test.png
 ```
 
 ### Step 3: Custom Task Handler (if needed)
@@ -152,7 +155,7 @@ TASK_ALIASES = {
 
 ### Step 3: Add Models
 
-Add models to `MODEL_REGISTRY` as shown above, using your new task name as the key.
+Add your models to the catalog as `[tasks."your-task".models."<name>"]` tables, as shown above.
 
 ## Model Selection Guidelines
 
@@ -167,7 +170,7 @@ When adding models, consider:
 
 - **Python 3.10+** with type hints
 - **snake_case** for variables/functions, **PascalCase** for classes
-- Run tests before submitting: `pytest tests/ -v`
+- Run the tests that cover your change before submitting: `pytest tests/ -q`
 - Keep functions focused and under 50 lines when possible
 
 ## Pull Request Process
@@ -176,7 +179,7 @@ When adding models, consider:
 2. Create a feature branch: `git checkout -b feature/add-new-model`
 3. Make your changes
 4. Add tests if applicable
-5. Run tests: `pytest tests/ -v`
+5. Run the tests that cover your change: `pytest tests/<file> -q` (CI runs the full suite)
 6. Commit with a descriptive message
 7. Push and create a Pull Request
 

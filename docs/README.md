@@ -2,45 +2,48 @@
 
 > [Back to README](../README.md)
 
-## Getting Started
+## Getting started
 
-| Document | Description |
-|----------|-------------|
-| [Installation Guide](installation.md) | pip, pipx, Docker, and development setup |
-| [Docker Guide](docker.md) | Docker setup, GPU passthrough, multi-GPU |
-| [Hardware Guide](hardware.md) | VRAM requirements, multi-GPU, platform notes |
-| [GPU Setup](gpu-setup.md) | AMD ROCm, NVIDIA CUDA, Apple MPS configuration |
+| Page | What it covers |
+|------|----------------|
+| [Installation](installation.md) | Install paths for AMD (Docker), NVIDIA, Apple Silicon and CPU |
+| [Install with an AI agent](ai-agent-install.md) | A copy-pastable prompt that lets a coding agent install hftool |
+| [Terminal UI](tui.md) | The `hftool tui` screens and keys |
+| [Docker](docker.md) | The published ROCm image, local builds, `hftool docker` commands |
 
 ## Using hftool
 
-| Document | Description |
-|----------|-------------|
-| [CLI Reference](cli-reference.md) | Full command reference, aliases, config files |
-| [Features & UX](features.md) | File picker, history, dry-run, completions, diagnostics |
-| [Model Management](models.md) | Download, clean, gated models, storage, debugging |
-| [Configuration](configuration.md) | Config file format, locations, and examples |
-| [Environment Variables](environment.md) | Complete environment variable reference |
+| Page | What it covers |
+|------|----------------|
+| [CLI reference](cli-reference.md) | Commands, options and task aliases |
+| [Features](features.md) | File picker, history, dry runs, batch mode, completions |
+| [Models](models.md) | Download, update and clean models; gated models; isolated environments |
+| [Configuration](configuration.md) | The config file: locations, sections and keys |
+| [Environment variables](environment.md) | Every `HFTOOL_*` variable and what Docker forwards |
 
-## Task Guides
+## Hardware
 
-| Document | Description |
-|----------|-------------|
-| [Text-to-Image](text-to-image.md) | Z-Image, SDXL, FLUX — examples and parameters |
-| [Image-to-Image](image-to-image.md) | Qwen Edit, FLUX.2 Klein, SDXL — multi-image, params |
-| [Text-to-Video](text-to-video.md) | HunyuanVideo, Wan 2.2, CogVideoX, I2V — examples and parameters |
-| [Text-to-Speech](text-to-speech.md) | Kokoro, Chatterbox, Bark — voice cloning guide |
-| [Voiceover Pipeline](voiceover.md) | Auto-voiceover, re-voice, manual script, Docker workflow |
-| [Speech-to-Text](speech-to-text.md) | Whisper transcription with timestamps and SRT |
-| [Other Tasks](other-tasks.md) | LLMs, classification, detection, translation |
+| Page | What it covers |
+|------|----------------|
+| [GPU placement](gpu-placement.md) | How hftool picks GPUs, shards models, offloads and retries |
+| [Hardware](hardware.md) | VRAM needs per model family, platform notes |
+| [GPU setup](gpu-setup.md) | Native PyTorch for ROCm, CUDA, Apple MPS and CPU; troubleshooting |
 
-## Quick Links
+## Task guides
 
-- [.env.example](../.env.example) — Copy this to `~/.hftool/.env` for your settings (the only `.env` hftool reads)
-- `hftool doctor` — Check your system setup
-- `hftool -I` — Full interactive wizard
-- `hftool --help` — CLI usage
+| Page | What it covers |
+|------|----------------|
+| [Text-to-image](text-to-image.md) | Z-Image, Qwen Image, FLUX, SANA Sprint, SDXL |
+| [Image-to-image](image-to-image.md) | Qwen Image Edit, FLUX.2 Klein, SDXL Refiner |
+| [Text-to-video](text-to-video.md) | HunyuanVideo, Wan, CogVideoX, LTX-2, image-to-video |
+| [Text-to-speech](text-to-speech.md) | Kokoro, Chatterbox voice cloning, Phonon, Ming TTS, Bark |
+| [Speech-to-text](speech-to-text.md) | Whisper transcription |
+| [Vision-language](vision-language.md) | Describe or ask about an image (`-t vlm`) |
+| [Voiceover](voiceover.md) | Automatic, re-voice and script-based narration for videos |
+| [Other tasks](other-tasks.md) | Text generation, classification and object detection |
 
-## Need Help?
+## Help
 
-- Run `hftool doctor` for system diagnostics
-- See [GitHub Issues](https://github.com/zb-ss/hftool/issues) for bug reports
+- `hftool doctor` checks Python, PyTorch, the GPU, ffmpeg and the network.
+- `hftool --help` and `hftool <command> --help` list every option.
+- Bugs and questions: [GitHub Issues](https://github.com/zb-ss/hftool/issues).

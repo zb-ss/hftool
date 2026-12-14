@@ -1,10 +1,11 @@
 # Text-to-Image
 
-> [Back to README](../README.md) | [Model Management](models.md)
+> [Back to docs index](README.md)
 
-The recommended path is `hftool tui`: choose Text-to-Image, compare the
-catalog status, license, download size, and VRAM requirements, then generate.
-The CLI remains available for reproducible and automated work.
+In the [TUI](tui.md), choose Text-to-Image, compare the catalog status, license,
+download size and VRAM requirements, then generate. Use the CLI for reproducible
+and automated work. GPUs are chosen automatically: see
+[gpu-placement.md](gpu-placement.md).
 
 ```bash
 # Default: Z-Image Turbo, 8 steps, guidance 0
@@ -41,22 +42,26 @@ it fetches `Qwen/Qwen-Image-2512` plus the exact declared adapter file from
 `lightx2v/Qwen-Image-2512-Lightning`. Download state is complete only when both
 assets are present.
 
-## Authoritative defaults
+## Catalog defaults
 
-- Z-Image Turbo: 8 steps, guidance 0, BF16, 1024×1024.
-- Z-Image: 50 steps, guidance 4, `cfg_normalization=false`, BF16, 1024×1024.
-- FLUX.2 Klein 4B: 4 steps, guidance 1, BF16, 1024×1024.
-- SANA Sprint 1.6B: 2 steps, guidance 0, BF16, 1024×1024.
-- Qwen 2512 Lightning: 4 steps, true CFG 1, the catalog scheduler, BF16.
+| Model | Steps | Guidance | Resolution |
+|-------|-------|----------|------------|
+| `z-image-turbo` | 8 | 0 | 1024×1024 |
+| `z-image` (`cfg_normalization=false`) | 50 | 4 | 1024×1024 |
+| `flux2-klein-4b` | 4 | 1 | 1024×1024 |
+| `sana-sprint-1.6b` | 2 | 0 | 1024×1024 |
+| `qwen-image-2512` | 50 | true CFG 4 | 1328×1328 |
+| `qwen-image-2512-lightning` | 4 | true CFG 1 | 1328×1328 |
 
-Override inference settings after `--`; the output metadata records catalog
-provenance and the effective generation values.
+Override settings after `--`:
 
 ```bash
 hftool -t t2i -m z-image -i "A misty coast" -o coast.png -- \
   --num_inference_steps 40 --guidance_scale 3.5 --seed 42
 ```
 
+The output metadata records the prompt, model, seed and your overrides.
+
 Native PyTorch SDPA is the default attention path. Experimental attention
-backends and `torch.compile` are opt-in through environment configuration so a
-failed optimization can fall back without changing model semantics.
+backends and `torch.compile` are opt-in through environment configuration (see
+[environment.md](environment.md)).

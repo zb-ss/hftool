@@ -1,177 +1,144 @@
 # Installation
 
-> [Back to README](../README.md)
+> [Back to docs index](README.md)
 
-## Quick Install (Docker - Recommended)
+Pick the path for your hardware:
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/zb-ss/hftool/master/install.sh | bash
-```
+| Hardware | Path | Models run in |
+|----------|------|---------------|
+| AMD GPU, Linux | [Docker](#amd-gpu-on-linux-docker) (recommended) | The published ROCm image |
+| NVIDIA GPU, Linux | [Native](#nvidia-gpu-on-linux) | Host Python with CUDA PyTorch |
+| Apple Silicon | [Native](#apple-silicon) | Host Python with Metal (MPS) |
+| No GPU | [Native](#cpu-only) | Host Python on the CPU |
 
-This auto-detects your GPU, fetches the Docker image (the published image for pip/pipx installs, a local build in a source checkout), and creates a wrapper at `~/.local/bin/hftool`. See [Docker Install](docker.md) for details and options.
+Would you rather let a coding agent do it? See [Install with an AI agent](ai-agent-install.md).
 
----
+## Requirements
 
-## pip Install
+- Python 3.10 or newer (tested with 3.10 to 3.12) and [pipx](https://pipx.pypa.io/).
+- Disk space for models: from 0.2 GB to about 50 GB per model, stored in
+  `~/.hftool/models` (change it with `HFTOOL_MODELS_DIR`).
+- Docker path: Docker Engine that works without `sudo`, and about 13 GB for the image.
+- Native paths: `ffmpeg` on the host, for video output and MP3 audio.
 
-pip and pipx installs run models in Docker with the published ROCm image
-(`hftool docker pull` fetches it; it is also pulled automatically on first
-use). `hftool docker update` refreshes it. See [Docker Guide](docker.md).
+## AMD GPU on Linux: Docker
 
-```bash
-pip install hftool
-```
-
-On first run, hftool will detect if PyTorch is missing or misconfigured and offer to install it for you:
-
-```
-============================================================
-  hftool - First Time Setup
-============================================================
-
-Detected hardware:
-  [✓] AMD GPU detected: Radeon RX 7900 XTX
-
-Select PyTorch version to install:
-
-  [1] NVIDIA GPU (CUDA)
-  [2] AMD GPU (ROCm 10.0) (recommended)
-  [3] Apple Silicon (MPS)
-  [4] CPU only
-  [5] Skip (install manually later)
-
-Your choice [2]:
-```
-
-You can also run the setup wizard manually at any time:
+The image carries a tested ROCm and PyTorch stack, isolated from your graphics
+drivers. The host needs only the thin `hftool` package.
 
 ```bash
-hftool setup
+pipx install hftool
+hftool docker pull      # ghcr.io/zb-ss/hftool:rocm, about 13 GB
+hftool docker status    # GPU, image and Docker checks
+hftool tui
 ```
 
-## Install with Specific Features
+- `hftool tui` and `hftool docker run -- <hftool arguments>` run inside the
+  container. A plain `hftool -t ...` runs on the host and needs a native install.
+- The container sees only the GPUs hftool selects; see [Docker](docker.md) and
+  [GPU placement](gpu-placement.md).
+- Inside Docker, hftool downloads models without asking.
+
+Upgrade both parts together:
 
 ```bash
-# Text-to-Image (Z-Image, SDXL, FLUX)
-pip install "hftool[with_t2i]"
-
-# Text-to-Video (HunyuanVideo, CogVideoX, Wan2.2)
-pip install "hftool[with_t2v]"
-
-# Text-to-Speech — Kokoro (lightweight default)
-pip install "hftool[with_tts_kokoro]"
-
-# Text-to-Speech — Chatterbox (voice cloning + emotion control)
-pip install "hftool[with_tts_chatterbox]"
-
-# Text-to-Speech — Bark, MMS-TTS (legacy)
-pip install "hftool[with_tts]"
-
-# Voiceover Pipeline (script parsing + audio merging)
-pip install "hftool[with_voiceover]"
-
-# Speech-to-Text (Whisper)
-pip install "hftool[with_stt]"
-
-# All features
-pip install "hftool[all]"
+pipx upgrade hftool
+hftool docker update    # pulls the newest published image
 ```
 
-## Optional Dependencies
+To stay on one image version, set `image = "ghcr.io/zb-ss/hftool:rocm-<version>"`
+in the `[docker]` section of your [config file](configuration.md).
 
-For enhanced user experience features:
+## NVIDIA GPU on Linux
 
 ```bash
-# Interactive file picker and JSON builder
-pip install InquirerPy
-
-# Or for pipx:
-pipx runpip hftool install InquirerPy
+pipx install "hftool[all]"   # brings PyTorch with CUDA from PyPI
+hftool doctor                # PyTorch and the GPU should be found
+hftool tui --native
 ```
 
-**Note:** Without InquirerPy, the `@` file picker and `--interactive` mode will not work, but all other features remain functional.
+If `hftool doctor` reports no GPU, reinstall PyTorch with
+`pipx runpip hftool install --force-reinstall torch torchvision torchaudio`,
+or run the interactive wizard `hftool setup`.
 
-## System Requirements
-
-- **Python**: >= 3.10
-- **PyTorch**: >= 2.0 with CUDA/ROCm support
-- **ffmpeg**: Required for video output and MP3 audio conversion
-  ```bash
-  # Ubuntu/Debian
-  sudo apt install ffmpeg
-
-  # macOS
-  brew install ffmpeg
-
-  # Arch Linux
-  sudo pacman -S ffmpeg
-  ```
-
-## Development Install
+## Apple Silicon
 
 ```bash
-git clone https://github.com/zb-ss/hftool
-cd hftool
-
-# Install PyTorch first (see Quick Install above for your platform)
-pip install torch torchvision torchaudio  # or with ROCm/CPU index
-
-# Then install hftool in dev mode
-pip install -e ".[dev]"  # Includes pytest
+brew install ffmpeg pipx
+pipx install "hftool[all]"
+hftool doctor
+hftool tui --native
 ```
 
-## pipx Install (Isolated Environment)
+## CPU only
 
 ```bash
-# Install hftool
-pipx install hftool[all]
-```
-
-**Important for AMD GPU users:** The install above pulls in CUDA PyTorch by default. Replace it with ROCm PyTorch:
-
-```bash
-# AMD ROCm - uninstall CUDA version and install ROCm version:
-pipx runpip hftool uninstall torch torchvision torchaudio -y
-pipx runpip hftool install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/rocm10.0
-```
-
-For other platforms:
-```bash
-# NVIDIA (already installed by default, but to reinstall):
-pipx runpip hftool install torch torchvision torchaudio
-
-# CPU only:
-pipx runpip hftool uninstall torch torchvision torchaudio -y
+pipx install "hftool[all]"
+pipx runpip hftool uninstall -y torch torchvision torchaudio
 pipx runpip hftool install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu
+hftool doctor
 ```
 
-## Docker Install (Recommended for AMD ROCm)
+The CPU is slow for image and video models. Small models such as Kokoro
+(text-to-speech) and Whisper Base (speech-to-text) work well.
 
-See the full [Docker Guide](docker.md) for complete Docker installation and usage instructions.
+## AMD GPU without Docker
 
-Docker provides the easiest way to use hftool with full GPU support, especially for AMD users who want to keep their system clean for gaming.
+A native ROCm install is possible but depends on your system's ROCm and
+drivers:
 
-**Benefits:**
-- ROCm 10.2 isolated from system (won't affect gaming drivers)
-- All dependencies pre-installed (no pip conflicts)
-- Works on any Linux with Docker
-
-**Option 1: One-liner install (recommended)**
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zb-ss/hftool/master/install.sh | bash
-
-# With options:
-curl -fsSL ... | bash -s -- --platform rocm      # Force platform
-curl -fsSL ... | bash -s -- --install-dir /usr/local/bin  # Custom dir
+pipx install "hftool[all]"
+pipx runpip hftool uninstall -y torch torchvision torchaudio
+pipx runpip hftool install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/rocm10.0
+hftool doctor
 ```
 
-**Option 2: Manual setup via pip**
+[GPU setup](gpu-setup.md) covers ROCm versions, `HSA_OVERRIDE_GFX_VERSION` and
+troubleshooting.
+
+## Smaller native installs
+
+`hftool[all]` covers the common tasks. Model packages such as Kokoro and
+Chatterbox install when you first use the model, and a voiceover from an `.srt`
+script also needs `with_voiceover`. To install only what you use, pick extras:
+
+| Extra | For |
+|-------|-----|
+| `with_t2i` | Text-to-image and image-to-image |
+| `with_t2v` | Text-to-video and image-to-video |
+| `with_tts_kokoro`, `with_tts_chatterbox`, `with_tts_phonon`, `with_tts` | Text-to-speech (Kokoro, Chatterbox, Phonon, Bark and MMS) |
+| `with_stt` | Speech-to-text (Whisper) |
+| `with_vlm` | Vision-language |
+| `with_voiceover`, `with_auto_voiceover` | Voiceover from an `.srt` script; automatic voiceover (adds scene detection) |
+| `with_tui` | The terminal UI |
+| `with_interactive` | The `-I` wizard and the richer file picker |
+
+Example: `pipx install "hftool[with_t2i,with_tui]"`.
+
+## Without pipx
+
 ```bash
-# Install hftool (thin CLI wrapper)
-pip install hftool
-
-# Run the setup wizard
-hftool docker setup
+python3 -m venv ~/.venvs/hftool
+~/.venvs/hftool/bin/pip install "hftool[all]"
+~/.venvs/hftool/bin/hftool doctor
 ```
 
-The setup wizard will detect your GPU, build a Docker image, and configure hftool to run commands in the container.
+## PyTorch on first run
+
+On a native install without PyTorch, the first task run offers to install the
+right build. `hftool setup` runs the same wizard at any time.
+
+## Uninstall
+
+```bash
+pipx uninstall hftool
+docker image rm ghcr.io/zb-ss/hftool:rocm   # Docker path only
+```
+
+Models stay in `~/.hftool/models` and settings in `~/.hftool` until you delete
+them.
+
+## Development install
+
+To work on hftool itself, see [CONTRIBUTING.md](../CONTRIBUTING.md).

@@ -1,6 +1,8 @@
 # Text-to-Speech
 
-> [Back to README](../README.md) | [All Tasks](../README.md#supported-tasks)
+> [Back to docs index](README.md)
+
+In the [TUI](tui.md), choose Text-to-Speech, pick a model and type the text.
 
 ```bash
 # Quick TTS with Kokoro (default — fast, lightweight, CPU-capable)
@@ -19,8 +21,8 @@ hftool -t tts -m chatterbox -i "Welcome to hftool." -o welcome.wav
 hftool -t tts -m chatterbox -i "This sounds like you." -o cloned.wav \
        -- --voice_ref my-voice-sample.wav
 
-# Bark (legacy, multi-language, sound effects)
-hftool -t tts -m suno/bark -i "Bark still works too." -o bark.wav
+# Bark (multi-language, sound effects)
+hftool -t tts -m suno/bark -i "Bark handles sound effects." -o bark.wav
 
 # Output as MP3 (requires ffmpeg)
 hftool -t tts -i "This will be saved as MP3." -o output.mp3
@@ -32,10 +34,32 @@ hftool -t tts -i "This will be saved as MP3." -o output.mp3
 |-------|------|-------|---------------|---------|----------|
 | `kokoro` (default) | 0.3 GB | Very fast, runs on CPU | No | Apache 2.0 | Quick TTS, lightweight |
 | `phonon` | 0.1 GB | About 1 s per sentence on CPU | No | Apache 2.0 | Narration with a consistent catalog voice |
+| `ming-tts-0.5b` (experimental) | 3 GB | GPU (4.5 / 6 GB VRAM) | With a reference recording | MIT | Voice design and cloning |
 | `chatterbox` | 2 GB | Fast on GPU | Yes (zero-shot) | MIT | Professional voiceovers, cloning |
 | `bark-small` | 1.5 GB | Moderate | No | — | Sound effects, multi-language |
 | `bark` | 5 GB | Slower | No | — | Full Bark quality |
 | `mms-tts-eng` | 0.3 GB | Fast | No | — | Ultra-lightweight English |
+
+Set options after `--`: Kokoro takes `--voice` and `--speed`; Chatterbox takes
+`--voice_ref`, `--exaggeration`, `--cfg_weight` and `--temperature`.
+
+#### Ming TTS (experimental)
+
+Ming runs in its own [isolated environment](models.md#isolated-environments),
+built on first use. It is not available in the voiceover pipeline.
+
+```bash
+hftool -t tts -m ming-tts-0.5b -i "Welcome to the tour." -o ming.wav -- --voice US_Emma
+```
+
+| Option | Use |
+|--------|-----|
+| `--ming_task` | `IP` (default, built-in voice), `VOICE_DESIGN`, `FREEFORM` or `TTS` (cloning) |
+| `--voice` | Built-in voice for `IP` (default `US_Emma`) |
+| `--style` | Voice description for `VOICE_DESIGN` |
+| `--instruction` | Instruction for `FREEFORM` |
+| `--prompt_wav_path`, `--prompt_text` | Reference recording and its text for `TTS` |
+| `--language_id` | Default `English` |
 
 #### Phonon voices and repeatable output
 
@@ -78,6 +102,6 @@ hftool -t tts -m chatterbox -i "Exciting news!" -o excited.wav \
 
 **Tips for good voice cloning:**
 - Use a clean recording with minimal background noise
-- 10-30 seconds of natural speech works best
+- 5-30 seconds of natural speech works best
 - Avoid music or other speakers in the reference
 - WAV format at 24kHz+ recommended (MP3 also works)
