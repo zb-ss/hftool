@@ -174,6 +174,8 @@ def run_task_command(
     wizard_extra_kwargs: Optional[Dict[str, Any]] = None,
     gpu: Optional[str] = None,
     dry_run: bool = False,
+    _batch_entry_params: Optional[Dict[str, Any]] = None,
+    _skip_batch: bool = False,
 ):
     """Execute a task (internal helper)."""
     import json as json_module
@@ -193,6 +195,9 @@ def run_task_command(
     # CLI args take priority over wizard params
     if wizard_extra_kwargs:
         extra_kwargs = {**wizard_extra_kwargs, **extra_kwargs}
+
+    if _batch_entry_params:
+        extra_kwargs = {**extra_kwargs, **_batch_entry_params}
 
     # Parse GPU selection for logging and extra_kwargs
     gpu_indices = []
@@ -237,7 +242,7 @@ def run_task_command(
         batch_json_file = ctx.obj.get("batch_json") if ctx.obj else None
         batch_output_dir = ctx.obj.get("batch_output_dir") if ctx.obj else None
 
-        if batch_source or batch_json_file:
+        if not _skip_batch and (batch_source or batch_json_file):
             from hftool.core.batch import load_batch_inputs, load_batch_json, process_batch
 
             if not quiet and not output_json:
@@ -266,12 +271,10 @@ def run_task_command(
                     entry_params = entry.get("params", {})
 
                     # Merge params (entry params override command-line params)
-                    merged_kwargs = {**extra_kwargs, **entry_params}
-
                     if not quiet and not output_json:
                         click.echo(f"[{i+1}/{len(batch_entries)}] Processing: {entry_input}")
 
-                    # Run single task
+                    # Run single task without re-entering batch mode
                     try:
                         run_task_command(
                             ctx=ctx,
@@ -288,6 +291,10 @@ def run_task_command(
                             output_json=False,
                             embed_metadata=embed_metadata,
                             open_output=False,  # Don't open files in batch
+                            gpu=gpu,
+                            dry_run=dry_run,
+                            _batch_entry_params=entry_params,
+                            _skip_batch=True,
                         )
                         success_count += 1
                         if not quiet and not output_json:
