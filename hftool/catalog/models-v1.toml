@@ -734,6 +734,7 @@ size_gb = 3.1
 default = true
 description = "OpenAI Whisper large (best quality)"
 status = "standard"
+ignore_patterns = ["*.bin", "*.msgpack", "*.h5", "*.fp32-*.safetensors", "*.index.fp32.json"]
 
 [tasks."automatic-speech-recognition".models."whisper-large-v3-turbo"]
 repo_id = "openai/whisper-large-v3-turbo"
@@ -743,6 +744,7 @@ size_gb = 1.6
 default = false
 description = "Fast Whisper large variant"
 status = "standard"
+ignore_patterns = ["*.bin", "*.msgpack", "*.h5"]
 
 [tasks."automatic-speech-recognition".models."whisper-medium"]
 repo_id = "openai/whisper-medium"
@@ -752,6 +754,7 @@ size_gb = 1.5
 default = false
 description = "OpenAI Whisper medium (balanced)"
 status = "standard"
+ignore_patterns = ["*.bin", "*.msgpack", "*.h5"]
 
 [tasks."automatic-speech-recognition".models."whisper-small"]
 repo_id = "openai/whisper-small"
@@ -761,6 +764,7 @@ size_gb = 0.5
 default = false
 description = "OpenAI Whisper small (fast)"
 status = "standard"
+ignore_patterns = ["*.bin", "*.msgpack", "*.h5"]
 
 [tasks."automatic-speech-recognition".models."whisper-base"]
 repo_id = "openai/whisper-base"
@@ -770,6 +774,7 @@ size_gb = 0.15
 default = false
 description = "OpenAI Whisper base (lightweight)"
 status = "standard"
+ignore_patterns = ["*.bin", "*.msgpack", "*.h5"]
 
 [tasks."text-generation".models."llama-3.2-1b"]
 repo_id = "meta-llama/Llama-3.2-1B-Instruct"

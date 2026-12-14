@@ -77,7 +77,7 @@ def detect_system_gpu() -> dict:
         )
         if "NVIDIA" in output.stdout:
             result["has_nvidia"] = True
-    except (FileNotFoundError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired):
         pass
 
     # Check for AMD GPU
@@ -92,7 +92,7 @@ def detect_system_gpu() -> dict:
                 if "Radeon" in line:
                     result["amd_gpu_name"] = line.split(":")[-1].strip()
                 break
-    except (FileNotFoundError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired):
         pass
 
     return result

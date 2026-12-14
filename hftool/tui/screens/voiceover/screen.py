@@ -192,7 +192,7 @@ class VoiceoverScreen(VlmSelectorMixin, ScriptEditorMixin, Screen):
         super().__init__()
         self._init_vlm_selector()
         self._init_script_editor()
-        self._running = False
+        self._pipeline_running = False
         self._run_seq = 0
         self._active_run_id: Optional[int] = None
         self._cancel_event = threading.Event()
@@ -419,7 +419,7 @@ class VoiceoverScreen(VlmSelectorMixin, ScriptEditorMixin, Screen):
             self._open_output_file()
 
     def action_cancel_or_back(self) -> None:
-        if self._running:
+        if self._pipeline_running:
             if self.query_one("#editor-section").display:
                 self.notify(
                     "Script is ready. Use Continue or Cancel buttons in the editor.",
@@ -552,7 +552,7 @@ class VoiceoverScreen(VlmSelectorMixin, ScriptEditorMixin, Screen):
         run_id = self._active_run_id
         self.query_one("#stage-label", Label).update(f"[bold]Starting run #{run_id}...[/bold]")
 
-        self._running = True
+        self._pipeline_running = True
         self._log(f"Starting voiceover run #{run_id} ({mode} mode)...")
 
         # Scroll progress section into view so user sees feedback immediately
@@ -692,7 +692,7 @@ class VoiceoverScreen(VlmSelectorMixin, ScriptEditorMixin, Screen):
         self.query_one("#progress", ProgressBar).update(total=None)
 
     def _on_voiceover_done(self, output_path: Optional[str], error: Optional[str]) -> None:
-        self._running = False
+        self._pipeline_running = False
         finished_run_id = self._active_run_id
         self._active_run_id = None
         result_text = self.query_one("#result-text", Static)

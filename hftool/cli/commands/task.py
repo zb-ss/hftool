@@ -13,6 +13,7 @@ from hftool.core.completion import (
     complete_dtypes,
     complete_input,
 )
+from hftool.core.seed import resolve_run_seed
 from hftool.utils.placement_env import is_cpu_offload_value, is_multi_gpu_requested
 
 
@@ -175,7 +176,6 @@ def run_task_command(
     dry_run: bool = False,
 ):
     """Execute a task (internal helper)."""
-    import random
     import json as json_module
 
     from hftool.cli.helpers import (
@@ -193,14 +193,6 @@ def run_task_command(
     # CLI args take priority over wizard params
     if wizard_extra_kwargs:
         extra_kwargs = {**wizard_extra_kwargs, **extra_kwargs}
-
-    # Generate random seed if not provided
-    if seed is None:
-        seed = random.randint(0, 2**32 - 1)
-
-    # Add seed to extra_kwargs (will be passed to model if supported)
-    if "generator_seed" not in extra_kwargs and "seed" not in extra_kwargs:
-        extra_kwargs["seed"] = seed
 
     # Parse GPU selection for logging and extra_kwargs
     gpu_indices = []
@@ -227,6 +219,10 @@ def run_task_command(
                 click.echo(f"Extra args: {display_kwargs}")
 
     try:
+        # A seed passed after `--` (or via wizard_extra_kwargs) is reused so metadata, JSON output,
+        # history, and the reproduction command match the seed passed to the task.
+        seed = resolve_run_seed(seed, extra_kwargs)
+
         # Import here to avoid slow startup for --help
         from hftool.core.registry import get_task_config, TASK_ALIASES
         from hftool.core.models import get_default_model_info, get_model_info

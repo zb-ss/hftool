@@ -27,7 +27,7 @@ hftool docker update   # pull a newer one (or rebuild a local image)
 ```
 
 The TUI Settings screen has an **Update image** action. To pin a version set
-`[docker] image = "ghcr.io/zb-ss/hftool:rocm-0.10.4"` in
+`[docker] image = "ghcr.io/zb-ss/hftool:rocm-0.10.5"` in
 `~/.hftool/config.toml`, or export `HFTOOL_DOCKER_IMAGE`.
 
 ## Why Docker?

@@ -227,3 +227,30 @@ async def test_image_to_video_requires_prompt_before_download(tmp_path, monkeypa
             assert not isinstance(app.screen, ConfirmScreen)
         else:
             assert json.loads(previews[0].input_data) == {"image": str(image), "prompt": prompt}
+
+
+@pytest.mark.asyncio
+async def test_project_auto_download_still_prompts_in_task_screen(tmp_path, monkeypatch):
+    from hftool.core.config import Config
+
+    project = tmp_path / "project"
+    (project / ".hftool").mkdir(parents=True)
+    (project / ".hftool" / "config.toml").write_text("[defaults]\nauto_download = true\n")
+    monkeypatch.setenv("HFTOOL_CONFIG", str(tmp_path / "user"))
+    monkeypatch.delenv("HFTOOL_AUTO_DOWNLOAD", raising=False)
+    monkeypatch.chdir(project)
+    Config.reset()
+    try:
+        monkeypatch.setattr("hftool.core.executor.preview_task", lambda request: _preview("missing"))
+        app = TaskApp("text-to-image")
+        async with app.run_test(size=(140, 60)) as pilot:
+            await pilot.pause()
+            app.screen.query_one("#prompt-input", TextArea).text = "a cat"
+            app.screen._launch_generation()
+            await pilot.pause()
+            assert isinstance(app.screen, ConfirmScreen)
+            app.screen.dismiss(False)
+            await pilot.pause()
+        assert STARTED == []
+    finally:
+        Config.reset()

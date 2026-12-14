@@ -33,7 +33,7 @@ skipped when the repository has safetensors weights. A repository without
 safetensors weights is refused unless **Allow pickle weights (unsafe)** is
 switched on in the Find screen, because pickle files can run code when they
 are loaded. The patterns are configurable; see
-[configuration.md](configuration.md#docker-hub-and-download-sections).
+[configuration.md](configuration.md#docker-hub-download-offload-memory-and-video-placement-sections).
 
 ## Update Models
 

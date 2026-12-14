@@ -179,7 +179,9 @@ class FilePickerScreen(ModalScreen[str]):
     }
     #fp-dialog {
         width: 90;
+        max-width: 95%;
         height: 35;
+        max-height: 90%;
         border: round $accent;
         border-title-color: $text;
         border-title-style: bold;

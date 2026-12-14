@@ -370,6 +370,10 @@ class Config:
             Complete configuration dictionary
         """
         return self._config.copy()
+
+    def get_user_config(self) -> Dict[str, Any]:
+        """Get the user-level config dict without project overrides."""
+        return copy.deepcopy(self._user_only_config)
     
     def has_config_file(self) -> bool:
         """Check if any config file was loaded.

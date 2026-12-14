@@ -295,23 +295,31 @@ def _index_weight_files(folder: Path, index_file: Path) -> Optional[List[Path]]:
     return files if all(f.is_file() for f in files) else None
 
 
-def _contained_files(folder: Path) -> List[Path]:
-    """Regular files directly inside the folder whose symlinks resolve inside it."""
-    root = folder.resolve()
-    contained = []
+def _direct_weight_files(folder: Path) -> Optional[List[Path]]:
+    """Regular files directly inside the folder, following symlinks (e.g. HF cache snapshots).
+
+    Returns None when a weight-suffixed entry is a dangling or cyclic symlink so a broken file
+    cannot silently lower the scanned total.
+    """
+    weight_suffixes = _PRIMARY_WEIGHT_SUFFIXES + _FALLBACK_WEIGHT_SUFFIXES
+    files: List[Path] = []
     for entry in sorted(folder.iterdir()):
         try:
-            target = entry.resolve()
+            target = entry.resolve(strict=True)
         except (OSError, RuntimeError):
+            if entry.suffix in weight_suffixes:
+                return None
             continue
-        if target.is_file() and target.parent == root:
-            contained.append(entry)
-    return contained
+        if target.is_file():
+            files.append(entry)
+    return files
 
 
-def _scan_weight_files(folder: Path) -> List[Path]:
-    """Every contained weight file of the folder, the conservative choice when no index is trusted."""
-    files = _contained_files(folder)
+def _scan_weight_files(folder: Path) -> Optional[List[Path]]:
+    """Every direct weight file of the folder, the conservative choice when no index is trusted."""
+    files = _direct_weight_files(folder)
+    if files is None:
+        return None
     chosen = [f for f in files if f.suffix in _PRIMARY_WEIGHT_SUFFIXES]
     return chosen or [f for f in files if f.suffix in _FALLBACK_WEIGHT_SUFFIXES]
 
@@ -338,7 +346,10 @@ def _loader_weight_sets(folder: Path, library: str) -> List[List[Path]]:
     if any(pick is None for pick in picks):
         return []
     candidates = [pick for pick in picks if pick]
-    return candidates or [_scan_weight_files(folder)]
+    if candidates:
+        return candidates
+    scanned = _scan_weight_files(folder)
+    return [scanned] if scanned else []
 
 
 def _weight_file_bytes(weight_file: Path, bytes_per_param: Optional[int]) -> Optional[float]:

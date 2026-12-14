@@ -22,6 +22,7 @@ Complete reference for all environment variables supported by hftool.
 | `HFTOOL_HUB_SEARCH_LIMIT` | `30` | Results per Find search |
 | `HFTOOL_HUB_VRAM_OVERHEAD_FACTOR` | `1.2` | Multiplier for estimated VRAM of Hub models |
 | `HFTOOL_DOWNLOAD_PROGRESS_POLL_SECONDS` | `1.0` | Download progress refresh interval |
+| `HFTOOL_DOWNLOAD_SOURCE_TIMEOUT_SECONDS` | `120` | Timeout in seconds for downloading an isolated environment's source archive |
 | `HFTOOL_ENVIRONMENT_RUNNER_LOG_TAIL_LINES` | `20` | Worker output lines kept for an environment error message |
 | `HFTOOL_CUSTOM_MODELS_MIN_SIZE_GB` | `0.1` | Smallest size recorded for a Hub-installed model |
 
@@ -113,7 +114,7 @@ export HFTOOL_INTERACTIVE=1  # interactive wizard mode
 
 Exact image reference used by `hftool docker run`, `hftool tui` and
 `hftool docker pull/update`. Use it to pin a version tag, for example
-`HFTOOL_DOCKER_IMAGE=ghcr.io/zb-ss/hftool:rocm-0.10.4`. Config equivalent:
+`HFTOOL_DOCKER_IMAGE=ghcr.io/zb-ss/hftool:rocm-0.10.5`. Config equivalent:
 `[docker] image`.
 
 ### HFTOOL_DOCKER_IMAGE_SOURCE
@@ -145,6 +146,10 @@ Factor applied to a model's weight size to estimate the VRAM it needs.
 ### HFTOOL_DOWNLOAD_PROGRESS_POLL_SECONDS
 
 Seconds between download progress updates in the TUI.
+
+### HFTOOL_DOWNLOAD_SOURCE_TIMEOUT_SECONDS
+
+Timeout in seconds when downloading the pinned `.tar.gz` source archive for an isolated model environment. Default `120`. Config equivalent: `[download] source_timeout_seconds`.
 
 ### HFTOOL_ENVIRONMENT_RUNNER_LOG_TAIL_LINES
 
