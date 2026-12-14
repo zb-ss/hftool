@@ -13,6 +13,9 @@ copilot-instructions.md
 # Private development notes
 tests/VIDEO_REGRESSION_TESTS.md
 
+# Generated Textual Pilot QA snapshots
+ux_capture/captures/
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]

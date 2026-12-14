@@ -7,13 +7,13 @@ Provides a frontend-agnostic interface for running hftool tasks:
 
 import logging
 import os
-import random
 import time
 import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from hftool.core.seed import resolve_run_seed
 from hftool.utils.placement_env import (
     GPU_PINNED_ENV,
     PLANNED_MULTI_GPU_ENV,
@@ -391,14 +391,10 @@ def execute_task(request: TaskRequest) -> TaskResult:
         # Resolve task alias
         resolved_task = TASK_ALIASES.get(request.task_name, request.task_name)
 
-        # Generate random seed if not provided
-        seed = request.seed
-        if seed is None:
-            seed = random.randint(0, 2**32 - 1)
-
         extra_kwargs = dict(request.extra_kwargs)
-        if "generator_seed" not in extra_kwargs and "seed" not in extra_kwargs:
-            extra_kwargs["seed"] = seed
+
+        # Reuse a seed provided in extra_kwargs so metadata and history match execution.
+        seed = resolve_run_seed(request.seed, extra_kwargs)
 
         # Load configuration
         config = Config.get()

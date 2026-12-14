@@ -110,3 +110,26 @@ async def test_docker_shows_host_models_dir(monkeypatch):
         field = app.screen.query_one("#models-dir", Input)
         assert field.value == "/somewhere/models"
         assert not field.disabled
+
+
+@pytest.mark.asyncio
+async def test_project_auto_download_is_not_loaded_or_persisted(tmp_path, monkeypatch):
+    user_dir = tmp_path / "user"
+    project_dir = tmp_path / "project"
+    (project_dir / ".hftool").mkdir(parents=True)
+    (project_dir / ".hftool" / "config.toml").write_text("[defaults]\nauto_download = true\n")
+    monkeypatch.setenv("HFTOOL_CONFIG", str(user_dir))
+    monkeypatch.chdir(project_dir)
+    Config.reset()
+
+    app = SettingsApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        assert app.screen.query_one("#auto-download-select", Select).value == "ask"
+        app.screen.query_one("#device-select", Select).value = "cpu"
+        await pilot.press("ctrl+s")
+        await pilot.pause()
+
+    defaults = _read(user_dir)["defaults"]
+    assert defaults["device"] == "cpu"
+    assert "auto_download" not in defaults

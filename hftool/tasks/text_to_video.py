@@ -4,9 +4,9 @@ Supports HunyuanVideo-1.5, CogVideoX, Wan2.2, LTX-2, and other diffusers-based v
 """
 
 import os
-from contextlib import contextmanager
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from hftool.tasks.base import BaseTask, TextInputMixin
+from hftool.tasks.diffusion_utils import hub_kernels_disabled
 from hftool.io.output_handler import save_video
 from hftool.utils.progress import console
 
@@ -338,25 +338,8 @@ class TextToVideoTask(TextInputMixin, BaseTask):
         self._release_gpu_memory()
         return None, off_gpu
 
-    @staticmethod
-    @contextmanager
-    def _hub_kernels_disabled() -> Iterator[None]:
-        """Turn off transformers' hub-kernel step while a pipeline-level device map loads.
-
-        diffusers hands each component an integer-valued map ({"": 0}); transformers' kernelize
-        step then reads the integer as a device object and fails with "'int' object has no attribute
-        'type'". The kernels only swap in optional faster layers, so skipping them is safe.
-        """
-        name = "USE_HUB_KERNELS"
-        previous = os.environ.get(name)
-        os.environ[name] = "NO"
-        try:
-            yield
-        finally:
-            if previous is None:
-                os.environ.pop(name, None)
-            else:
-                os.environ[name] = previous
+    # Shared with the image loader; kept as a method for existing callers and tests.
+    _hub_kernels_disabled = staticmethod(hub_kernels_disabled)
 
     def _load_split_transformer(
         self, model: str, dtype, budgets: Dict[int, float], load_kwargs: Dict[str, Any]

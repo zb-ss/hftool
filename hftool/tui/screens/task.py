@@ -433,7 +433,7 @@ class TaskScreen(Screen):
             self.app.push_screen(GenerationScreen(request))
             return
 
-        auto = Config.get().get_value("auto_download", default=None)
+        auto = Config.get().get_value("auto_download", default=None, user_only=True)
         if auto is True:
             request.auto_download = True
             self.app.push_screen(GenerationScreen(request))

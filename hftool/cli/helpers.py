@@ -90,6 +90,10 @@ def should_open_output(
     if env_open in ("0", "false", "no"):
         return False
 
+    # Containers lack a desktop file opener unless the caller explicitly asked to open.
+    if os.environ.get("HFTOOL_IN_DOCKER"):
+        return False
+
     # Auto-detect based on output type
     # By default, open image, audio, and video files (not text)
     openable_types = {"image", "audio", "video"}

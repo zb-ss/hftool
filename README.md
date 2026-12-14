@@ -91,7 +91,7 @@ hftool -t asr -i @ -o transcript.txt
 - **Load-aware GPU selection** — Uses live free VRAM, model requirements, display pressure, and physical GPU identity
 - **Explicit Multi-GPU** — Model sharding is enabled only with `--gpu all` (or an explicit multi-device request)
 
-## Highlights in 0.10.4
+## Highlights in 0.10.5
 
 - Find, install, update and delete models from the TUI, including any Hugging Face Hub repo
 - Settings, per-model options and an input-file picker in the TUI

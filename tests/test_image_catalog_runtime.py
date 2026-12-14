@@ -213,3 +213,44 @@ def test_vae_tiling_uses_the_vae_when_the_pipeline_lacks_it(isolated_diffusion_r
     load_catalog_pipeline("/models/base", device="cpu", requested_dtype=None, load_kwargs=load_kwargs)
 
     assert calls == ["slicing", "tiling"]
+
+
+class _KernelProbePipeline(_FakePipeline):
+    seen_hub_kernels = "unset"
+
+    @classmethod
+    def from_pretrained(cls, model, **kwargs):
+        import os
+
+        cls.seen_hub_kernels = os.environ.get("USE_HUB_KERNELS", "unset")
+        return super().from_pretrained(model, **kwargs)
+
+
+@pytest.mark.parametrize("sharded", [True, False])
+def test_sharded_image_load_runs_without_hub_kernels(isolated_diffusion_runtime, monkeypatch, sharded):
+    """A pipeline-level device map makes transformers' kernelize step crash; it is turned off for that load only."""
+    from hftool.core.executor import build_model_runtime_kwargs
+    from hftool.core.models import get_model_info
+    from hftool.tasks.diffusion_utils import load_catalog_pipeline
+
+    fake_diffusers, _ = isolated_diffusion_runtime
+    monkeypatch.setattr(fake_diffusers, "Flux2KleinPipeline", _KernelProbePipeline, raising=False)
+    monkeypatch.setenv("USE_HUB_KERNELS", "previous")
+    monkeypatch.setattr(
+        "hftool.core.device.get_multi_gpu_kwargs",
+        lambda **kwargs: {
+            "use_multi_gpu": sharded,
+            "message": "",
+            "device_map": "balanced" if sharded else None,
+            "max_memory": {0: "20GiB", 1: "20GiB"} if sharded else None,
+        },
+    )
+    info = get_model_info("text-to-image", "flux2-klein-4b")
+    load_kwargs, _ = build_model_runtime_kwargs(info)
+    load_catalog_pipeline("/models/base", device="cuda", requested_dtype=None, load_kwargs=load_kwargs)
+
+    assert _KernelProbePipeline.seen_hub_kernels == ("NO" if sharded else "previous")
+    assert ("device_map" in _KernelProbePipeline.last_kwargs) is sharded
+    import os
+
+    assert os.environ["USE_HUB_KERNELS"] == "previous"

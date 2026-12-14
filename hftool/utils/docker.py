@@ -179,7 +179,7 @@ def list_amd_gpus(include_integrated: bool = False) -> List[GPUInfo]:
                         if len(parts) >= 2:
                             gpu_name = parts[-1].strip()
                             break
-        except (FileNotFoundError, subprocess.TimeoutExpired):
+        except (OSError, subprocess.TimeoutExpired):
             # Fallback: try to read from uevent
             try:
                 uevent_path = device_path / "uevent"
@@ -301,7 +301,7 @@ def detect_rocm_gpu() -> Tuple[bool, Optional[str]]:
                         return True, parts[-1].strip()
             # If we found /dev/kfd but can't parse name
             return True, "AMD GPU (unknown model)"
-    except (FileNotFoundError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired):
         pass
 
     # Fallback: check /sys for AMD GPU
@@ -344,7 +344,7 @@ def detect_nvidia_gpu() -> Tuple[bool, Optional[str]]:
         if result.returncode == 0:
             gpu_name = result.stdout.strip().split("\n")[0]
             return True, gpu_name
-    except (FileNotFoundError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired):
         pass
 
     return False, None
@@ -370,7 +370,7 @@ def detect_apple_silicon() -> Tuple[bool, Optional[str]]:
             chip = result.stdout.strip()
             if "Apple" in chip:
                 return True, chip
-    except (FileNotFoundError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired):
         pass
 
     return False, None

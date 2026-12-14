@@ -110,7 +110,7 @@ class SettingsScreen(Screen):
     def _load_settings(self) -> None:
         from hftool.core.config import Config
 
-        defaults = Config.get().get_all_config().get("defaults", {})
+        defaults = Config.get().get_user_config().get("defaults", {})
         self._load_selects(defaults if isinstance(defaults, dict) else {})
         self._load_models_dir(defaults if isinstance(defaults, dict) else {})
         self._show_config_note()

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import os
-from typing import Any, Dict, Optional
+from contextlib import contextmanager
+from typing import Any, Dict, Iterator, Optional
 
 from hftool.utils.placement_env import is_cpu_offload_value
 
@@ -110,6 +111,34 @@ def _apply_opt_in_optimizations(pipeline: Any, click: Any, torch: Any) -> None:
                 click.echo(f"Note: torch.compile failed ({error}); continuing uncompiled.", err=True)
 
 
+@contextmanager
+def hub_kernels_disabled() -> Iterator[None]:
+    """Turn off transformers' hub-kernel step while a pipeline-level device map loads.
+
+    diffusers hands each component an integer-valued map ({"": 0}); transformers' kernelize
+    step then reads the integer as a device object and fails with "'int' object has no attribute
+    'type'". The kernels only swap in optional faster layers, so skipping them is safe.
+    """
+    name = "USE_HUB_KERNELS"
+    previous = os.environ.get(name)
+    os.environ[name] = "NO"
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = previous
+
+
+def _from_pretrained(pipeline_class: Any, model: str, options: Dict[str, Any]) -> Any:
+    """Load a pipeline; with a pipeline-level device map, transformers' hub kernels are off."""
+    if "device_map" not in options:
+        return pipeline_class.from_pretrained(model, **options)
+    with hub_kernels_disabled():
+        return pipeline_class.from_pretrained(model, **options)
+
+
 def load_catalog_pipeline(
     model: str,
     *,
@@ -173,7 +202,7 @@ def load_catalog_pipeline(
         )
 
     click.echo(f"Loading {pipeline_class_name}...")
-    pipeline = pipeline_class.from_pretrained(model, **options)
+    pipeline = _from_pretrained(pipeline_class, model, options)
     _apply_adapter(pipeline, adapter_path, adapter_weight_name, adapter_scale)
 
     # Decode in slices and tiles so large images do not spike VRAM at the VAE step.

@@ -102,7 +102,7 @@ auto_download = true
 ```toml
 [docker]
 # Full image reference to use; overrides everything below
-image = "ghcr.io/zb-ss/hftool:rocm-0.10.4"
+image = "ghcr.io/zb-ss/hftool:rocm-0.10.5"
 # auto (default): local build in a source checkout, published image otherwise
 # local | registry
 image_source = "auto"

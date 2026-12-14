@@ -213,3 +213,46 @@ def test_no_project_dotenv_means_no_warning(tmp_path):
     # design; test_ignored_dotenv_warning.py covers that case. Without one, nothing may be printed.
     if cli_main._first_dotenv_upward(os.path.dirname(cli_main.__file__)) is None:
         assert "ignoring .env" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    "argv,extra_env",
+    [
+        (["hftool", "--gpu", "1", "--list-tasks"], {}),
+        (["hftool", "-g", "1", "--list-tasks"], {}),
+        (["hftool", "--list-tasks"], {"HFTOOL_GPU": "1"}),
+    ],
+)
+def test_gpu_reexec_does_not_import_torch(tmp_path, argv, extra_env):
+    code = (
+        "import builtins, importlib, os, sys\n"
+        "real_import = builtins.__import__\n"
+        "def guard(name, *a, **kw):\n"
+        "    if name == 'torch' or name.startswith('torch.'):\n"
+        "        raise AssertionError(f'unexpected torch import: {name}')\n"
+        "    return real_import(name, *a, **kw)\n"
+        "builtins.__import__ = guard\n"
+        "cli_main = importlib.import_module('hftool.cli.main')\n"
+        f"cli_main._ORIGINAL_ARGV = {argv!r}\n"
+        "calls = []\n"
+        "os.execv = lambda *a: calls.append(a)\n"
+        "cli_main._gpu_reexec_if_needed()\n"
+        "assert len(calls) == 1, calls\n"
+        "assert 'torch' not in sys.modules\n"
+        "print('ok')\n"
+    )
+    env = {**os.environ, "PYTHONPATH": REPO_ROOT, "HOME": str(tmp_path), **extra_env}
+    env.pop("_HFTOOL_GPU_REEXEC", None)
+    env.pop("HFTOOL_IN_DOCKER", None)
+    if "HFTOOL_GPU" not in extra_env:
+        env.pop("HFTOOL_GPU", None)
+    result = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, cwd=tmp_path)
+    assert result.returncode == 0 and result.stdout.strip().endswith("ok"), result.stderr + result.stdout
+
+
+def test_core_lazy_exports_unknown_attribute_raises():
+    import hftool.core as core
+
+    assert callable(core.list_tasks)
+    with pytest.raises(AttributeError):
+        _ = core.nonexistent_core_symbol

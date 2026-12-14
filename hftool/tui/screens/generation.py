@@ -50,7 +50,7 @@ class GenerationScreen(Screen):
         super().__init__()
         self._request = request
         self._runner: TaskRunner | None = None
-        self._running = False
+        self._task_running = False
         self._result: TaskResult | None = None
 
     def compose(self) -> ComposeResult:
@@ -78,7 +78,7 @@ class GenerationScreen(Screen):
 
     def _start_task(self) -> None:
         self._runner = TaskRunner(self._request, post_message=self._post_from_thread)
-        self._running = True
+        self._task_running = True
         self._log("Starting task...")
         self._run_worker()
 
@@ -88,7 +88,7 @@ class GenerationScreen(Screen):
         self.app.call_from_thread(self._on_task_done, result)
 
     def _on_task_done(self, result: TaskResult) -> None:
-        self._running = False
+        self._task_running = False
         self._result = result
 
         stage_label = self.query_one("#stage-label", Label)
@@ -149,7 +149,7 @@ class GenerationScreen(Screen):
             pass
 
     def action_cancel_or_back(self) -> None:
-        if self._running and self._runner:
+        if self._task_running and self._runner:
             self._runner.cancel()
             self._log("[yellow]Cancelling...[/yellow]")
         else:

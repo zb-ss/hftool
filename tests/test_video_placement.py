@@ -446,7 +446,12 @@ def test_refused_or_missing_shard_never_lowers_estimate(tmp_path, names):
     assert pipeline_unsizable_components(str(tmp_path)) == ["transformer"]
 
 
-def test_symlink_out_of_folder_not_counted_in_scan(tmp_path):
+def test_index_shard_escaping_the_folder_makes_component_unsizable(tmp_path):
+    """An index naming a shard outside its folder is refused, so the component is unsizable.
+
+    The refused index returns early; the folder scan is never reached, so this does not
+    exercise how the scan treats symlinks.
+    """
     from hftool.core.video_placement import pipeline_unsizable_components
 
     _write_safetensors(tmp_path / "outside.safetensors", {"w": ("BF16", [4])})
@@ -698,3 +703,26 @@ def test_catalog_size_matches_repo_id_and_local_folder(monkeypatch, tmp_path):
     assert catalog_size_gb(info.repo_id) == pytest.approx(info.size_gb)
     assert catalog_size_gb(str(tmp_path / info.repo_id.replace("/", "--"))) == pytest.approx(info.size_gb)
     assert catalog_size_gb(str(tmp_path / "unknown-model")) is None
+
+
+def test_scan_counts_symlinked_weight_files(tmp_path):
+    from hftool.core.video_placement import pipeline_component_sizes_gb, pipeline_unsizable_components
+
+    blobs = tmp_path / "blobs"
+    blobs.mkdir()
+    _write_safetensors(blobs / "sha_blob", _ONE_GIB)
+    folder = tmp_path / "snap" / "transformer"
+    folder.mkdir(parents=True)
+    (folder / "custom_weights.safetensors").symlink_to(blobs / "sha_blob")
+    (tmp_path / "snap" / "model_index.json").write_text(json.dumps({"transformer": ["diffusers", "Cls"]}))
+    assert pipeline_unsizable_components(str(tmp_path / "snap")) == []
+    sizes = pipeline_component_sizes_gb(str(tmp_path / "snap"), bytes_per_param=2)
+    assert sizes["transformer"] == pytest.approx(1.0)
+
+
+def test_scan_dangling_weight_symlink_marks_component_unsizable(tmp_path):
+    from hftool.core.video_placement import pipeline_unsizable_components
+
+    _fake_component(tmp_path, "transformer", "diffusers", {"custom_a.safetensors": _ONE_GIB})
+    (tmp_path / "transformer" / "custom_b.safetensors").symlink_to(tmp_path / "missing_blob")
+    assert pipeline_unsizable_components(str(tmp_path)) == ["transformer"]

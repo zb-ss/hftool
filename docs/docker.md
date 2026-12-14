@@ -54,7 +54,7 @@ To pin a version, set the image in `~/.hftool/config.toml`:
 
 ```toml
 [docker]
-image = "ghcr.io/zb-ss/hftool:rocm-0.10.4"
+image = "ghcr.io/zb-ss/hftool:rocm-0.10.5"
 ```
 
 or export `HFTOOL_DOCKER_IMAGE`. See [configuration.md](configuration.md) for
