@@ -10,8 +10,11 @@ import json
 import os
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any, List, TYPE_CHECKING
 import click
+
+if TYPE_CHECKING:
+    from hftool.core.models import ModelInfo
 
 
 def get_hftool_version() -> str:
@@ -25,6 +28,29 @@ def get_hftool_version() -> str:
         return version("hftool")
     except Exception:
         return "unknown"
+
+
+def catalog_output_params(
+    extra_params: Dict[str, Any],
+    model_info: Optional["ModelInfo"],
+    dtype: Optional[str],
+) -> Dict[str, Any]:
+    """Copy run parameters and add provenance for a resolved catalog model."""
+    metadata = dict(extra_params)
+    if model_info is not None:
+        adapter = model_info.adapter
+        metadata["catalog"] = {
+            "repo_id": model_info.repo_id,
+            "revision": model_info.revision,
+            "profile": model_info.profile,
+            "dtype": dtype or model_info.dtype,
+            "pipeline_class": model_info.pipeline_class,
+            "inference_defaults": dict(model_info.inference_defaults),
+            "adapter_repo_id": adapter.repo_id if adapter else None,
+            "adapter_revision": adapter.revision if adapter else None,
+            "adapter_weight_name": adapter.weight_name if adapter else None,
+        }
+    return metadata
 
 
 def create_metadata(
