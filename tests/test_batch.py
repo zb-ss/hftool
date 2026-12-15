@@ -274,3 +274,19 @@ class TestBatch:
         assert "Processing: json one" in res_json.output
         assert "Processing: json two" in res_json.output
         assert "2 succeeded, 0 failed" in res_json.output
+
+        res_txt_json = runner.invoke(main, ["-t", "t2i", "--batch", str(batch_txt), "--dry-run", "--json"])
+        assert res_txt_json.exit_code == 0, res_txt_json.output
+        parsed_txt = json.loads(res_txt_json.output)
+        assert parsed_txt["batch_mode"] == "file"
+        assert parsed_txt["total"] == 2
+        assert parsed_txt["succeeded"] == 2
+        assert len(parsed_txt["results"]) == 2
+
+        res_json_json = runner.invoke(main, ["-t", "t2i", "--batch-json", str(batch_json), "--dry-run", "--json"])
+        assert res_json_json.exit_code == 0, res_json_json.output
+        parsed_json = json.loads(res_json_json.output)
+        assert parsed_json["batch_mode"] == "json"
+        assert parsed_json["total"] == 2
+        assert parsed_json["succeeded"] == 2
+        assert len(parsed_json["results"]) == 2
