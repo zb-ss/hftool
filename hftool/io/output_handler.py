@@ -7,8 +7,11 @@ import os
 import subprocess
 import tempfile
 from enum import Enum, auto
-from typing import Any, List, Optional, Union
+from typing import TYPE_CHECKING, Any, List, Optional, Union
 from pathlib import Path
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 
 class OutputType(Enum):
