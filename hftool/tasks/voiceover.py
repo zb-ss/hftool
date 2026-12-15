@@ -125,7 +125,8 @@ class VoiceoverTask:
                 size_gb=model_info.size_gb,
                 task_name="text-to-speech",
                 model_name=model_info.name,
-                auto_download=True,
+                # Ask by default like every other task; HFTOOL_AUTO_DOWNLOAD or auto_download = true opts in.
+                auto_download=False,
                 pip_dependencies=model_info.pip_dependencies,
                 gated=model_info.gated,
                 revision=model_info.revision,

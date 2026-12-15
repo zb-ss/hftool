@@ -40,9 +40,9 @@ hftool download -t t2i -f                     # download again
 Interrupted downloads resume. For models with an adapter, such as `qwen-image-2512-lightning`,
 hftool downloads the base model and the one declared adapter file.
 
-A native run asks before downloading a missing model. Set `HFTOOL_AUTO_DOWNLOAD=1` to skip the question.
-In Docker the launcher always enables auto-download, so `hftool docker run` and the TUI download
-without asking.
+hftool asks before downloading a missing model, natively and in Docker (`hftool docker run` and the TUI).
+Set `HFTOOL_AUTO_DOWNLOAD=1`, or `auto_download = true` in the user config, to skip the question. A run without a
+terminal cannot ask: it stops with an error unless auto-download is on or the model was downloaded first.
 
 ## Find Models on the Hugging Face Hub
 

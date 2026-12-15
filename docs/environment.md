@@ -26,7 +26,7 @@ See [`.env.example`](../.env.example) for a template.
 |----------|---------|-------------|
 | `HFTOOL_CONFIG` | `~/.hftool` | Config directory |
 | `HFTOOL_MODELS_DIR` | `~/.hftool/models` | Model storage |
-| `HFTOOL_AUTO_DOWNLOAD` | unset (ask) | `1` downloads without asking; always on in Docker |
+| `HFTOOL_AUTO_DOWNLOAD` | unset (ask) | `1` downloads without asking; `0` overrides `auto_download = true`. Without a terminal a missing model is an error unless this is on |
 | `HFTOOL_DEVICE` | `auto` | Device when `--device` is `auto` |
 | `HFTOOL_DTYPE` | unset | Data type when `--dtype` is not given |
 | `HFTOOL_MODEL` | unset | Model when `-m` is not given (applies to every task) |
@@ -108,8 +108,9 @@ How these interact is explained in [GPU placement](gpu-placement.md).
 - `HFTOOL_DEBUG`, `HFTOOL_LOG_FILE` (its directory is mounted)
 - `HF_TOKEN`, `HF_HUB_OFFLINE`, `HF_HUB_DISABLE_PROGRESS_BARS`, `HF_HUB_DISABLE_SYMLINKS_WARNING`, `HUGGINGFACE_HUB_CACHE`
 - `OPENAI_API_KEY`, `GOOGLE_API_KEY`
+- `HFTOOL_AUTO_DOWNLOAD` (`1`/`0`, `true`/`false`, `yes`/`no`; only when you set it)
 - `HSA_OVERRIDE_GFX_VERSION` (ROCm)
 - `HFTOOL_CONFIG`, `HFTOOL_MODELS_DIR`, `HF_HOME`: the directories are mounted
 
-The launcher always sets `HFTOOL_AUTO_DOWNLOAD=1` in the container, so downloads start without asking.
-`HFTOOL_GPU` and the `HFTOOL_DOCKER_*` settings act on the host.
+When `HFTOOL_AUTO_DOWNLOAD` is not set, the container uses `auto_download` from your user config and asks before
+downloading. `HFTOOL_GPU` and the `HFTOOL_DOCKER_*` settings act on the host.

@@ -139,3 +139,18 @@ def test_google_timeout_env_respects_minimum_deadline(monkeypatch):
     monkeypatch.setenv("HFTOOL_CLOUD_VLM_TIMEOUT_MS", "500")
 
     assert GoogleVLMProvider._resolve_google_timeout_ms() == 10_000
+
+
+def test_local_provider_download_asks_by_default(monkeypatch):
+    from hftool.io.vlm_providers import LocalVLMProvider
+
+    seen = {}
+    monkeypatch.setattr("hftool.core.download.ensure_model_available", lambda **kwargs: seen.update(kwargs))
+    monkeypatch.setattr(
+        "hftool.tasks.vision_language.VisionLanguageTask.load_pipeline", lambda self, model, **kwargs: None
+    )
+
+    LocalVLMProvider("qwen3-vl-2b", device="cpu").load()
+
+    # False means "ask unless HFTOOL_AUTO_DOWNLOAD or the user config opts in".
+    assert seen["auto_download"] is False

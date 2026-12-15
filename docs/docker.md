@@ -125,9 +125,13 @@ container that changes their owner to you.
 | `HFTOOL_CPU_OFFLOAD`, `HFTOOL_MULTI_GPU` | Placement choices |
 | `HFTOOL_OFFLOAD_MEMORY_*`, `HFTOOL_VIDEO_PLACEMENT_*` | Placement tuning (numbers) |
 | `HFTOOL_DEBUG`, `HFTOOL_LOG_FILE` | Logging (the log directory is mounted) |
+| `HFTOOL_AUTO_DOWNLOAD` | Download confirmation, only when you set it |
 
-The container always gets `HFTOOL_AUTO_DOWNLOAD=1`, so models download without a prompt. All variables are described
-in [Environment variables](environment.md).
+`HFTOOL_AUTO_DOWNLOAD` is passed only when you set it to `1` or `0` (also `true`/`false`, `yes`/`no`). Otherwise
+the container reads `auto_download` from your user config and asks before downloading a missing model. A run without a
+terminal (a script, CI or a pipe) cannot ask: it stops with an error unless auto-download is on. Set
+`HFTOOL_AUTO_DOWNLOAD=1` for that run, or download first with `hftool docker run -- download -t <task>`. All variables
+are described in [Environment variables](environment.md).
 
 ## Stopping and Leftover Containers
 

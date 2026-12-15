@@ -43,7 +43,7 @@ dtype = "bfloat16"       # bfloat16, float16, float32
 | `device` | Device when `--device` is `auto` |
 | `dtype` | Data type |
 | `models_dir` | Where models are stored (user config only) |
-| `auto_download` | Download without asking (user config only; always on in Docker) |
+| `auto_download` | `true` downloads missing models without asking; the default is to ask (user config only; applies in Docker too) |
 | `interactive` | `true` starts the wizard when you run `hftool` with no task |
 | `gpu_safety_reserve_gb` | VRAM kept free when choosing a GPU (default 2.0) |
 | `gpu_display_penalty_gb` | Penalty for a GPU driving a display (default 4.0) |
@@ -82,7 +82,8 @@ Then run `hftool -t t2i -m fast-image -i "A cat"`.
 
 The Settings screen (`s`) writes device, dtype, models directory and auto-download to `[defaults]`
 in the user config. Comments and other sections are kept. A setting controlled by an environment
-variable is shown but cannot be edited. In Docker this applies to auto-download.
+variable is shown but cannot be edited. In Docker, auto-download can be edited unless you set
+`HFTOOL_AUTO_DOWNLOAD` yourself.
 
 ## Docker, Hub, Download, Offload Memory and Video Placement Sections
 

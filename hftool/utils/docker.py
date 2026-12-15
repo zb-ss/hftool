@@ -706,6 +706,22 @@ def _is_valid_number(value: str) -> bool:
         return False
 
 
+_AUTO_DOWNLOAD_VALUES = ("1", "true", "yes", "0", "false", "no")
+
+
+def _auto_download_env_args(environ: Optional[Dict[str, str]] = None) -> List[str]:
+    """Docker ``-e`` arguments that forward the user's own HFTOOL_AUTO_DOWNLOAD setting.
+
+    The setting is forwarded only with a recognised boolean value. Otherwise nothing is passed,
+    so the container uses the mounted user config and asks before downloading by default.
+    """
+    source = os.environ if environ is None else environ
+    value = source.get("HFTOOL_AUTO_DOWNLOAD", "").strip().lower()
+    if value in _AUTO_DOWNLOAD_VALUES:
+        return ["-e", f"HFTOOL_AUTO_DOWNLOAD={value}"]
+    return []
+
+
 def collect_explicit_placement_env(environ: Optional[Dict[str, str]] = None) -> Dict[str, str]:
     """The user's explicit placement settings that a container run must see.
 
@@ -983,8 +999,9 @@ def get_docker_run_command(
         for vol in extra_volumes:
             cmd.extend(["-v", vol])
 
-    # Environment variables
-    cmd.extend(["-e", "HFTOOL_AUTO_DOWNLOAD=1"])
+    # Download confirmation: pass on only the user's own setting. Unset, the container reads
+    # auto_download from the mounted user config and asks before downloading a missing model.
+    cmd.extend(_auto_download_env_args())
 
     cmd.extend(_container_env_args(
         hardware.recommended_image, host_models_dir, extra_env, multi_gpu, cpu_offload, auto_placement
