@@ -193,3 +193,47 @@ class TestBatch:
             
             assert tmpdir in output
             assert "input.png" in output
+
+    def test_batch_json_executes_each_entry_once_with_params(self, tmp_path, monkeypatch):
+        """--batch-json must run each entry as a single task without re-entering batch mode."""
+        from types import SimpleNamespace
+        import click
+        from hftool.cli.commands.task import run_task_command
+
+        batch_file = tmp_path / "batch.json"
+        batch_file.write_text(json.dumps([
+            {"input": "first prompt", "output": str(tmp_path / "one.png"), "params": {"steps": 10}},
+            {"input": "second prompt", "output": str(tmp_path / "two.png"), "params": {"steps": 25}},
+        ]))
+
+        calls = []
+
+        def fake_run_task(**kwargs):
+            calls.append(kwargs)
+            return kwargs["output_file"]
+
+        monkeypatch.setattr("hftool.cli.commands.task._run_task", fake_run_task)
+        monkeypatch.setattr("hftool.core.download.ensure_model_available", lambda *a, **kw: tmp_path)
+        monkeypatch.setattr("hftool.cli.helpers.check_task_deps", lambda *a, **kw: None)
+
+        ctx = click.Context(click.Command("hftool"), obj={"batch_json": str(batch_file), "extra_args": ()})
+        run_task_command(
+            ctx=ctx,
+            task="t2i",
+            model="test-model",
+            input_data=None,
+            output_file=None,
+            device="cpu",
+            dtype=None,
+            seed=None,
+            interactive=False,
+            verbose=False,
+        )
+
+        assert len(calls) == 2
+        assert calls[0]["input_data"] == "first prompt"
+        assert calls[0]["output_file"] == str(tmp_path / "one.png")
+        assert calls[0]["steps"] == 10
+        assert calls[1]["input_data"] == "second prompt"
+        assert calls[1]["output_file"] == str(tmp_path / "two.png")
+        assert calls[1]["steps"] == 25
