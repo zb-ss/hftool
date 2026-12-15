@@ -229,6 +229,7 @@ def doctor_command(ctx: click.Context, as_json: bool):
       - Python version
       - PyTorch installation
       - GPU availability
+      - Docker image and containers
       - ffmpeg (required for video/audio)
       - Network connectivity
       - Optional features

@@ -4,6 +4,7 @@ Provides the `hftool doctor` command to check system health:
 - Python version
 - PyTorch installation
 - GPU availability
+- Docker image and containers
 - System dependencies (ffmpeg)
 - Network connectivity
 - Optional features
@@ -15,8 +16,11 @@ import sys
 import subprocess
 import platform
 from dataclasses import dataclass, field
-from typing import List, Dict, Optional
+from typing import TYPE_CHECKING, List, Dict, Optional, Tuple
 from enum import Enum
+
+if TYPE_CHECKING:
+    from hftool.utils.docker import HardwareInfo
 
 
 class CheckStatus(Enum):
@@ -88,6 +92,62 @@ class DoctorReport:
         }
 
 
+@dataclass
+class DockerStatus:
+    """Host Docker facts gathered once per doctor run."""
+
+    in_container: bool = False
+    # Saved by `hftool docker setup`: "docker", "native" or None.
+    preference: Optional[str] = None
+    # None inside the container or when detection failed.
+    hardware: Optional["HardwareInfo"] = None
+    # Why detection failed (hardware is None), shown in the Docker check.
+    detection_error: Optional[str] = None
+    # Why the Docker daemon could not be queried; image presence is unknown then.
+    daemon_error: Optional[str] = None
+    # Running hftool containers as (name, image, status).
+    containers: List[Tuple[str, str, str]] = field(default_factory=list)
+
+    @property
+    def in_use(self) -> bool:
+        """True when hftool is run through Docker on this host, so host PyTorch is optional."""
+        if self.in_container or self.hardware is None or not self.hardware.can_use_docker:
+            return False
+        if self.preference == "native":
+            return False
+        # `hftool docker pull` saves no mode, so a present image also counts.
+        return self.preference == "docker" or self.hardware.image_available
+
+
+def get_docker_status() -> DockerStatus:
+    """Gather read-only Docker facts; never pulls, builds or starts anything."""
+    if os.environ.get("HFTOOL_IN_DOCKER", "").lower() in ("1", "true", "yes"):
+        return DockerStatus(in_container=True)
+
+    from hftool.utils.docker import detect_hardware, get_docker_preference
+
+    preference = get_docker_preference()
+    try:
+        hardware = detect_hardware()
+    except (OSError, subprocess.SubprocessError, KeyError, ValueError, IndexError) as error:
+        # A diagnostic must report a broken setup instead of crashing on it.
+        return DockerStatus(preference=preference, detection_error=f"{type(error).__name__}: {error}")
+    status = DockerStatus(preference=preference, hardware=hardware)
+    if hardware.can_use_docker:
+        _probe_containers(status)
+    return status
+
+
+def _probe_containers(status: DockerStatus) -> None:
+    """Read the running hftool containers once (docker ps); a failure means the daemon cannot be reached."""
+    from hftool.utils.docker_launch import list_launcher_containers
+
+    try:
+        status.containers = list_launcher_containers()
+    except RuntimeError as error:
+        status.daemon_error = str(error)
+
+
 def check_python_version() -> CheckResult:
     """Check Python version.
     
@@ -124,9 +184,12 @@ def check_python_version() -> CheckResult:
         )
 
 
-def check_pytorch() -> CheckResult:
+def check_pytorch(docker_in_use: bool = False) -> CheckResult:
     """Check PyTorch installation.
-    
+
+    Args:
+        docker_in_use: True when hftool runs through Docker, so host PyTorch is optional
+
     Returns:
         CheckResult with PyTorch info
     """
@@ -162,6 +225,16 @@ def check_pytorch() -> CheckResult:
         )
     
     except ImportError:
+        if docker_in_use:
+            return CheckResult(
+                name="PyTorch",
+                status=CheckStatus.INFO,
+                message="Not installed on the host (optional: hftool runs in Docker)",
+                details=[
+                    "The Docker image has its own PyTorch",
+                    "Only needed for native runs (hftool -t ..., hftool tui --native); install with: hftool setup",
+                ],
+            )
         return CheckResult(
             name="PyTorch",
             status=CheckStatus.ERROR,
@@ -176,8 +249,24 @@ def check_pytorch() -> CheckResult:
         )
 
 
-def check_gpu_availability() -> CheckResult:
+def _gpu_through_docker(docker_status: DockerStatus) -> CheckResult:
+    """GPU check result from hardware detection, for hosts without PyTorch that use Docker."""
+    hw = docker_status.hardware
+    if hw is not None and hw.gpu_available:
+        message = f"{hw.gpu_name} ({hw.platform.value.upper()}), used through Docker"
+        return CheckResult(name="GPU Availability", status=CheckStatus.OK, message=message)
+    return CheckResult(
+        name="GPU Availability",
+        status=CheckStatus.INFO,
+        message="No GPU detected; the container runs on the CPU",
+    )
+
+
+def check_gpu_availability(docker_status: Optional[DockerStatus] = None) -> CheckResult:
     """Check GPU availability and compatibility.
+
+    Args:
+        docker_status: Docker facts; when Docker is in use the host GPU is reported without PyTorch
 
     Returns:
         CheckResult with GPU info including display detection for multi-GPU systems.
@@ -185,6 +274,8 @@ def check_gpu_availability() -> CheckResult:
     try:
         import torch
     except ImportError:
+        if docker_status is not None and docker_status.in_use:
+            return _gpu_through_docker(docker_status)
         return CheckResult(
             name="GPU Availability",
             status=CheckStatus.INFO,
@@ -252,6 +343,10 @@ def check_gpu_availability() -> CheckResult:
             details=details,
         )
 
+    # No GPU on the host PyTorch: the Docker image has its own, so report the Docker GPU instead
+    elif docker_status is not None and docker_status.in_use:
+        return _gpu_through_docker(docker_status)
+
     # No GPU
     else:
         details.append("No GPU detected")
@@ -267,6 +362,107 @@ def check_gpu_availability() -> CheckResult:
             details=details,
             suggestions=suggestions,
         )
+
+
+def _docker_container_details(status: DockerStatus) -> List[str]:
+    """Running hftool containers as detail lines."""
+    if not status.containers:
+        return ["Containers: none running"]
+    return [f"Container: {name} ({container_status})" for name, _image, container_status in status.containers]
+
+
+def _docker_unavailable_result(status: DockerStatus) -> CheckResult:
+    """Docker check result when the docker binary is missing."""
+    if status.preference == "docker":
+        return CheckResult(
+            name="Docker",
+            status=CheckStatus.WARNING,
+            message="Docker mode is selected but Docker was not found",
+            suggestions=[
+                "Install Docker: https://docs.docker.com/get-docker/",
+                "Or switch to native mode: hftool docker setup --mode native",
+            ],
+        )
+    return CheckResult(
+        name="Docker",
+        status=CheckStatus.INFO,
+        message="Docker not found (optional)",
+        details=["Only needed for hftool docker run and hftool tui"],
+    )
+
+
+def _docker_image_result(status: DockerStatus, hw: "HardwareInfo") -> CheckResult:
+    """Docker check result for a host where Docker is available."""
+    from hftool.utils.docker import get_image_version_label, resolve_image
+
+    choice = resolve_image(hw.platform)
+    details = [f"Mode: {status.preference or 'not set'}", f"Image: {choice.name} ({choice.source})"]
+    if status.daemon_error:
+        # Image presence is unknown while the daemon is down, so do not advise pulling or building.
+        details.append(f"Error: {status.daemon_error}")
+        return CheckResult(
+            name="Docker",
+            status=CheckStatus.WARNING,
+            message="Docker is installed but the daemon cannot be reached",
+            details=details,
+            suggestions=["Start the Docker daemon, or check that your user may access the Docker socket"],
+        )
+    if hw.image_available:
+        # Only the publish workflow sets this label; a local build would show the base image's version.
+        version = get_image_version_label(choice.name) if choice.source == "registry" else None
+        if version:
+            details.append(f"Image version: {version}")
+        details.extend(_docker_container_details(status))
+        details.append("Run with: hftool docker run -- <hftool arguments>, or hftool tui")
+        return CheckResult(
+            name="Docker", status=CheckStatus.OK, message=f"Image {choice.name} is present", details=details
+        )
+
+    details.extend(_docker_container_details(status))
+    hint = "hftool docker build" if choice.source == "local" else "hftool docker pull"
+    if status.preference == "docker":
+        return CheckResult(
+            name="Docker",
+            status=CheckStatus.WARNING,
+            message=f"Image {choice.name} is not present",
+            details=details,
+            suggestions=[f"Run: {hint}"],
+        )
+    details.append(f"To run hftool in Docker: {hint}")
+    return CheckResult(
+        name="Docker",
+        status=CheckStatus.INFO,
+        message=f"Image {choice.name} is not present (optional)",
+        details=details,
+    )
+
+
+def check_docker_setup(status: DockerStatus) -> CheckResult:
+    """Check the Docker mode, image and running hftool containers (read-only).
+
+    Returns:
+        CheckResult named "Docker"
+    """
+    from hftool.utils.docker import GPUPlatform
+
+    if status.in_container:
+        return CheckResult(name="Docker", status=CheckStatus.INFO, message="Running inside the hftool container")
+    hw = status.hardware
+    if hw is None:
+        return CheckResult(
+            name="Docker",
+            status=CheckStatus.WARNING,
+            message="Could not detect the Docker setup",
+            details=[f"Error: {status.detection_error}"] if status.detection_error else [],
+            suggestions=["Run: hftool docker status"],
+        )
+    if hw.platform == GPUPlatform.MPS:
+        return CheckResult(
+            name="Docker", status=CheckStatus.INFO, message="Not used on Apple Silicon (hftool runs natively)"
+        )
+    if not hw.docker_available:
+        return _docker_unavailable_result(status)
+    return _docker_image_result(status, hw)
 
 
 def check_ffmpeg() -> CheckResult:
@@ -431,7 +627,7 @@ def check_configuration() -> CheckResult:
     Returns:
         CheckResult with configuration status
     """
-    from hftool.core.config import Config
+    from hftool.core.config import Config, get_user_config_path
     from pathlib import Path
     
     config = Config.get()
@@ -439,7 +635,7 @@ def check_configuration() -> CheckResult:
     details = []
     
     # Check for config files
-    user_config = Path.home() / ".hftool" / "config.toml"
+    user_config = get_user_config_path()
     project_config = Path.cwd() / ".hftool" / "config.toml"
     
     if user_config.exists():
@@ -483,11 +679,13 @@ def run_doctor_checks() -> DoctorReport:
         DoctorReport with all check results
     """
     report = DoctorReport()
-    
+    docker_status = get_docker_status()
+
     # System checks
     report.add_check(check_python_version())
-    report.add_check(check_pytorch())
-    report.add_check(check_gpu_availability())
+    report.add_check(check_pytorch(docker_in_use=docker_status.in_use))
+    report.add_check(check_gpu_availability(docker_status))
+    report.add_check(check_docker_setup(docker_status))
     
     # Environment checks
     report.add_check(check_ffmpeg())
@@ -519,6 +717,7 @@ def format_doctor_report(report: DoctorReport, use_color: bool = True) -> str:
     if use_color:
         try:
             from rich.console import Console
+            from rich.markup import escape
             console = Console()
             has_rich = True
         except ImportError:
@@ -547,13 +746,15 @@ def format_doctor_report(report: DoctorReport, use_color: bool = True) -> str:
                 status_icon = "ℹ"
                 status_color = "cyan"
             
-            console.print(f"[{status_color}]{status_icon}[/{status_color}] {check.name}: {check.message}")
+            # Check text is plain: escape it so values such as "hftool[all]" are not read as Rich markup.
+            line = f"{escape(check.name)}: {escape(check.message)}"
+            console.print(f"[{status_color}]{status_icon}[/{status_color}] {line}")
             
             for detail in check.details:
-                console.print(f"  {detail}", style="dim")
+                console.print(f"  {escape(detail)}", style="dim")
             
             for suggestion in check.suggestions:
-                console.print(f"  → {suggestion}", style="italic")
+                console.print(f"  → {escape(suggestion)}", style="italic")
             
             console.print("")
         
