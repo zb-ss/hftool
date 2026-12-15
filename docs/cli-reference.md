@@ -59,6 +59,9 @@ hftool -t t2i -i "A cat" -o cat.png -- --num_inference_steps 20 --guidance_scale
 
 A top-level `--seed` wins over a `--seed` passed after `--`. Without either, a random seed is drawn.
 
+Speech-to-text also reads `--format` (`text`, `json` or `srt`) from these arguments to choose the transcript format;
+see [Speech-to-text](speech-to-text.md#output-formats).
+
 ### Opening output files
 
 Native runs open image, audio and video output; `HFTOOL_AUTO_OPEN` changes that.
