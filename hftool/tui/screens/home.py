@@ -71,7 +71,7 @@ class HomeScreen(Screen):
             "Voiceover": ["voiceover"],
             "Vision": ["vision-language"],
             "NLP": ["text-generation", "summarization", "text-classification",
-                     "question-answering", "translation"],
+                     "translation"],
         }
 
         shown = set()

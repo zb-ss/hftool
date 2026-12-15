@@ -4,8 +4,11 @@ Handles loading various input types: text, images, audio, video, URLs.
 """
 
 import os
+import re
 from enum import Enum, auto
 from typing import Any, Optional
+
+import click
 
 
 def translate_docker_path(path: str) -> str:
@@ -150,22 +153,141 @@ def load_input(
         raise ValueError(f"Unknown input type: {input_type}")
 
 
+# Pseudo-filesystems: reading them yields endless or sensitive data, never a user's text file.
+_SYSTEM_PATH_PREFIXES = ("/proc", "/sys", "/dev")
+
+# Used only when the packaged catalog has no [runtime.text_input] table.
+_FALLBACK_MAX_TEXT_FILE_BYTES = 10 * 1024 * 1024
+
+_TEXT_FILE_EXTENSIONS = (".txt", ".md", ".json", ".csv", ".srt")
+_FILE_EXTENSION_PATTERN = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,7}$")
+
+
+def _is_system_path(path: str) -> bool:
+    """True when the resolved path lies under a pseudo-filesystem such as /proc."""
+    try:
+        resolved = os.path.realpath(path)
+    except (OSError, ValueError):
+        return False
+    return any(resolved == prefix or resolved.startswith(prefix + "/") for prefix in _SYSTEM_PATH_PREFIXES)
+
+
+def _max_text_file_bytes() -> int:
+    """Largest text input file in bytes, from the packaged catalog runtime config."""
+    from hftool.core.models import get_catalog_runtime_config
+
+    value = get_catalog_runtime_config("text_input").get("max_file_bytes", _FALLBACK_MAX_TEXT_FILE_BYTES)
+    return int(value)
+
+
+def _format_size(size_bytes: int) -> str:
+    """Human-readable size for error messages."""
+    if size_bytes >= 1024 * 1024:
+        return f"{size_bytes / (1024 * 1024):.1f} MiB"
+    if size_bytes >= 1024:
+        return f"{size_bytes / 1024:.1f} KiB"
+    return f"{size_bytes} bytes"
+
+
+def _read_text_file(path: str, display_name: str) -> str:
+    """Read a UTF-8 text file, raising HFToolError for system, oversized, unreadable, non-UTF-8 or empty files.
+
+    ``display_name`` is shown in messages; pass a name without directories,
+    because HFToolError rewrites ``/segment`` runs in its message.
+    """
+    from hftool.utils.errors import HFToolError
+
+    if _is_system_path(path):
+        raise HFToolError(
+            f"Input '{display_name}' is a system file, not a text file; pass the text itself",
+            suggestion="Pass the text itself to -i, or the path of a regular text file.",
+        )
+    limit = _max_text_file_bytes()
+    try:
+        size = os.stat(path).st_size
+    except OSError as error:
+        raise HFToolError(
+            f"Cannot read input file '{display_name}': {error.strerror}",
+            suggestion="Check the file permissions, or pass the text itself to -i.",
+            original_error=error,
+        ) from error
+    if size > limit:
+        raise HFToolError(
+            f"Input file '{display_name}' is {_format_size(size)}, over the limit of {_format_size(limit)}",
+            suggestion="Pass a smaller file, or split the text into parts.",
+        )
+    try:
+        with open(path, "r", encoding="utf-8-sig") as f:
+            content = f.read()
+    except UnicodeDecodeError as error:
+        raise HFToolError(
+            f"Input file '{display_name}' is not UTF-8 text",
+            suggestion="Pass a UTF-8 text file, or pass the text itself to -i.",
+            original_error=error,
+        ) from error
+    except OSError as error:
+        raise HFToolError(
+            f"Cannot read input file '{display_name}': {error.strerror}",
+            suggestion="Check the file permissions, or pass the text itself to -i.",
+            original_error=error,
+        ) from error
+    if not content.strip():
+        raise HFToolError(
+            f"Input file '{display_name}' is empty",
+            suggestion="Pass a file with text in it, or pass the text itself to -i.",
+        )
+    return content
+
+
+def _looks_like_file_path(value: str) -> bool:
+    """True for a single token that reads like a path to a text file, not like a prompt."""
+    if not value or any(char.isspace() for char in value):
+        return False
+    extension = _FILE_EXTENSION_PATTERN.search(os.path.basename(value))
+    if extension is None:
+        return False
+    if value.lower().endswith(_TEXT_FILE_EXTENSIONS):
+        return True
+    return "/" in value or os.sep in value
+
+
+def _note_literal_path(value: str) -> None:
+    """Tell the user that a path-like value was used as the text itself."""
+    message = f"Note: no file was found at '{value}', so the value is used as the text itself."
+    if os.environ.get("HFTOOL_IN_DOCKER") == "1" and os.path.isabs(value):
+        message += " Inside the container only the working directory and the home directory are visible."
+    click.echo(message, err=True)
+
+
 def load_text(input_data: str) -> str:
-    """Load text input.
-    
+    """Load text input from a file or a literal string.
+
+    Rule: a value with a line break is literal text. Otherwise, if the
+    (stripped) value names an existing regular file (Docker host paths are
+    translated), the file is read as UTF-8 and its content returned. Anything
+    else (missing path, directory, ordinary prompt) is returned unchanged; a
+    value that only looks like a file path prints a one-line note to stderr.
+
     Args:
         input_data: Text string or path to text file
-    
+
     Returns:
         Text content
+
+    Raises:
+        HFToolError: If the named file is a system file, over the size limit,
+            not UTF-8, unreadable, or empty
     """
-    # If it's a file, read it
-    if os.path.isfile(input_data):
-        with open(input_data, "r", encoding="utf-8") as f:
-            return f.read()
-    
-    # Otherwise, treat as raw text
-    return input_data
+    if "\n" in input_data or "\r" in input_data:
+        return input_data
+
+    candidate = input_data.strip()
+    path = translate_docker_path(candidate)
+    if not os.path.isfile(path):
+        if _looks_like_file_path(candidate):
+            _note_literal_path(candidate)
+        return input_data
+    return _read_text_file(path, os.path.basename(candidate))
 
 
 def load_image(input_data: str, **kwargs) -> Any:

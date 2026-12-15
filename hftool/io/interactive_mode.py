@@ -165,9 +165,9 @@ def _select_task(inquirer, Choice, Separator) -> str:
         "Image Generation": ["text-to-image", "image-to-image"],
         "Video Generation": ["text-to-video", "image-to-video"],
         "Audio/Speech": ["text-to-speech", "automatic-speech-recognition"],
-        "Text/NLP": ["text-generation", "text-classification", "question-answering", 
+        "Text/NLP": ["text-generation", "text-classification",
                      "summarization", "translation"],
-        "Vision": ["image-classification", "object-detection", "image-to-text"],
+        "Vision": ["image-classification", "object-detection"],
     }
     
     choices = []

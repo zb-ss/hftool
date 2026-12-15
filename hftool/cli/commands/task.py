@@ -229,13 +229,14 @@ def run_task_command(
         seed = resolve_run_seed(seed, extra_kwargs)
 
         # Import here to avoid slow startup for --help
-        from hftool.core.registry import get_task_config, TASK_ALIASES
+        from hftool.core.registry import get_task_config, TASK_ALIASES, raise_if_task_removed
         from hftool.core.models import get_default_model_info, get_model_info
         from hftool.core.download import ensure_model_available
         from hftool.core.config import Config
 
         # Resolve task alias
         resolved_task = TASK_ALIASES.get(task, task)
+        raise_if_task_removed(task)
 
         # Handle batch mode
         batch_source = ctx.obj.get("batch") if ctx.obj else None
@@ -718,6 +719,8 @@ def run_task_command(
     except SystemExit:
         raise
     except Exception as e:
+        from hftool.utils.errors import HFToolError
+
         # Record to history (failure)
         from hftool.core.history import History
         history = History.get()
@@ -747,6 +750,8 @@ def run_task_command(
             click.echo(json_module.dumps(error_data, indent=2))
         else:
             click.echo(f"Error: {e}", err=True)
+            if isinstance(e, HFToolError) and e.suggestion:
+                click.echo(f"Suggestion: {e.suggestion}", err=True)
             if verbose:
                 import traceback
                 traceback.print_exc()

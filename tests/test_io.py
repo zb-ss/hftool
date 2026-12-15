@@ -522,3 +522,72 @@ class TestVideoOutputBugFix:
         finally:
             if os.path.exists(temp_path):
                 os.unlink(temp_path)
+
+
+class TestLoadTextFileRule:
+    """File-or-literal rule of load_text."""
+
+    def test_file_content_returned(self, tmp_path):
+        from hftool.io.input_loader import load_text
+
+        f = tmp_path / "review.txt"
+        f.write_text("great product", encoding="utf-8")
+        assert load_text(str(f)) == "great product"
+
+    def test_bom_dropped(self, tmp_path):
+        from hftool.io.input_loader import load_text
+
+        f = tmp_path / "bom.txt"
+        f.write_bytes(b"\xef\xbb\xbfhello")
+        assert load_text(str(f)) == "hello"
+
+    def test_missing_path_is_literal(self, tmp_path, monkeypatch):
+        from hftool.io.input_loader import load_text
+
+        monkeypatch.chdir(tmp_path)
+        assert load_text("notes/review.txt") == "notes/review.txt"
+
+    def test_directory_is_literal(self, tmp_path):
+        from hftool.io.input_loader import load_text
+
+        assert load_text(str(tmp_path)) == str(tmp_path)
+
+    def test_multiline_is_literal(self, tmp_path):
+        from hftool.io.input_loader import load_text
+
+        f = tmp_path / "review.txt"
+        f.write_text("content", encoding="utf-8")
+        text = f"{f}\nsecond line"
+        assert load_text(text) == text
+
+    def test_non_utf8_rejected(self, tmp_path):
+        from hftool.io.input_loader import load_text
+        from hftool.utils.errors import HFToolError
+
+        f = tmp_path / "bin.txt"
+        f.write_bytes(b"\xff\xfe\x00\x01")
+        with pytest.raises(HFToolError, match="not UTF-8"):
+            load_text(str(f))
+
+    @pytest.mark.parametrize("content", ["", "  \n\t "])
+    def test_empty_rejected(self, tmp_path, content):
+        from hftool.io.input_loader import load_text
+        from hftool.utils.errors import HFToolError
+
+        f = tmp_path / "empty.txt"
+        f.write_text(content, encoding="utf-8")
+        with pytest.raises(HFToolError, match="empty"):
+            load_text(str(f))
+
+    def test_docker_host_path_translation(self, tmp_path, monkeypatch):
+        from hftool.io.input_loader import load_text
+
+        real_home = tmp_path / "a"
+        host_home = tmp_path / "b"
+        real_home.mkdir()
+        host_home.mkdir()
+        (host_home / "review.txt").write_text("from host", encoding="utf-8")
+        monkeypatch.setenv("HFTOOL_IN_DOCKER", "1")
+        monkeypatch.setenv("HFTOOL_REAL_HOME", str(real_home))
+        monkeypatch.setenv("HFTOOL_HOST_HOME", str(host_home))
+        assert load_text(str(real_home / "review.txt")) == "from host"

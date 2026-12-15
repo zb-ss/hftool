@@ -102,7 +102,6 @@ STANDARD_TEST_PROMPTS = {
     "automatic-speech-recognition": "test_audio.wav",
     "text-generation": "Once upon a time",
     "text-classification": "This is a great product!",
-    "question-answering": {"question": "What is AI?", "context": "AI stands for Artificial Intelligence."},
     "summarization": "Artificial intelligence (AI) is intelligence demonstrated by machines.",
     "translation": "Hello, how are you?",
 }
@@ -348,8 +347,11 @@ def run_benchmark(
     """
     from datetime import datetime
     from hftool.core.models import get_model_info, find_model_by_repo_id
-    from hftool.core.registry import TASK_ALIASES, get_task_config
-    
+    from hftool.core.registry import TASK_ALIASES, get_task_config, raise_if_task_removed
+
+    # Before any model lookup: a removed task must never reach a download prompt.
+    raise_if_task_removed(task)
+
     # Resolve task alias
     resolved_task = TASK_ALIASES.get(task, task)
     

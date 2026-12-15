@@ -379,7 +379,7 @@ def execute_task(request: TaskRequest) -> TaskResult:
     mark_gpu_pinned(request.gpu)
 
     try:
-        from hftool.core.registry import get_task_config, TASK_ALIASES
+        from hftool.core.registry import get_task_config, TASK_ALIASES, raise_if_task_removed
         from hftool.core.models import get_default_model_info, get_model_info
         from hftool.core.download import (
             ensure_model_available,
@@ -390,6 +390,7 @@ def execute_task(request: TaskRequest) -> TaskResult:
 
         # Resolve task alias
         resolved_task = TASK_ALIASES.get(request.task_name, request.task_name)
+        raise_if_task_removed(request.task_name)
 
         extra_kwargs = dict(request.extra_kwargs)
 
@@ -599,10 +600,15 @@ def execute_task(request: TaskRequest) -> TaskResult:
         )
 
     except Exception as e:
+        from hftool.utils.errors import HFToolError
+
         elapsed = time.time() - start_time
+        error_text = str(e)
+        if isinstance(e, HFToolError) and e.suggestion:
+            error_text = f"{error_text}\nSuggestion: {e.suggestion}"
         return TaskResult(
             success=False,
-            error=str(e),
+            error=error_text,
             elapsed_s=elapsed,
             task_name=request.task_name,
             model=request.model,
@@ -710,6 +716,9 @@ def create_task_handler(task_name: str, task_config, device: str, dtype: Optiona
     elif task_name == "vision-language":
         from hftool.tasks.vision_language import create_task
         return create_task(device=device, dtype=dtype)
+    elif task_name in ("summarization", "translation"):
+        from hftool.tasks.seq2seq import create_task
+        return create_task(device=device, dtype=dtype, task_name=task_name)
     else:
         from hftool.tasks.transformers_generic import create_task
         return create_task(task_name=task_name, device=device, dtype=dtype)

@@ -598,7 +598,8 @@ def _custom_models() -> Dict[str, Dict[str, ModelInfo]]:
 
 def get_models_for_task(task: str) -> Dict[str, ModelInfo]:
     """Return catalog models plus user-installed custom models for a task."""
-    from hftool.core.registry import TASK_ALIASES
+    from hftool.core.registry import TASK_ALIASES, raise_if_task_removed
+    raise_if_task_removed(task)
     resolved_task = TASK_ALIASES.get(task, task)
     custom = _custom_models().get(resolved_task, {})
     if resolved_task not in MODEL_REGISTRY and not custom:

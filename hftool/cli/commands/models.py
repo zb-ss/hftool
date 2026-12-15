@@ -6,6 +6,20 @@ from typing import Optional
 import click
 
 from hftool.core.completion import complete_tasks, complete_models
+from hftool.utils.errors import HFToolError
+
+
+def _exit_if_task_removed(task: str) -> None:
+    """Print the removal message and exit with status 1 for a removed task."""
+    from hftool.core.registry import raise_if_task_removed
+
+    try:
+        raise_if_task_removed(task)
+    except HFToolError as e:
+        click.echo(f"Error: {e}", err=True)
+        if e.suggestion:
+            click.echo(f"Suggestion: {e.suggestion}", err=True)
+        sys.exit(1)
 
 
 def _download_profile_adapter(info, download_file, force: bool) -> None:
@@ -54,6 +68,9 @@ def models_command(
     if verbose:
         click.echo(f"Models directory: {get_models_dir()}")
         click.echo("")
+
+    if task:
+        _exit_if_task_removed(task)
 
     if as_json:
         import json
@@ -223,7 +240,7 @@ def download_command(
             resolved_task = TASK_ALIASES.get(task, task)
             try:
                 info = get_model_info(resolved_task, model)
-            except ValueError as e:
+            except (ValueError, HFToolError) as e:
                 click.echo(f"Error: {e}", err=True)
                 sys.exit(1)
         else:
@@ -254,7 +271,7 @@ def download_command(
         resolved_task = TASK_ALIASES.get(task, task)
         try:
             info = get_default_model_info(resolved_task)
-        except ValueError as e:
+        except (ValueError, HFToolError) as e:
             click.echo(f"Error: {e}", err=True)
             sys.exit(1)
 
