@@ -101,6 +101,9 @@ def benchmark_command(
         sys.exit(1)
 
     # Benchmark specific model
+    from hftool.cli.commands.models import _exit_if_task_removed
+
+    _exit_if_task_removed(task)
     result = run_benchmark(
         task=task,
         model=model,

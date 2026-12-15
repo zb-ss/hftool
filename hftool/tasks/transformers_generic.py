@@ -13,13 +13,8 @@ class TransformersGenericTask(BaseTask):
     Supports any task that works with the transformers pipeline() function:
     - text-generation
     - text-classification
-    - question-answering
-    - summarization
-    - translation
     - image-classification
     - object-detection
-    - image-to-text
-    - etc.
     """
     
     def __init__(
@@ -79,6 +74,22 @@ class TransformersGenericTask(BaseTask):
         
         return pipe
     
+    def validate_input(self, input_data: Any) -> Any:
+        """Validate the input; a text task reads the file when -i names an existing text file.
+
+        Image tasks keep receiving the path string unchanged.
+        """
+        if not isinstance(input_data, str):
+            return input_data
+
+        from hftool.core.registry import TASK_REGISTRY
+        from hftool.io.input_loader import load_text
+
+        config = TASK_REGISTRY.get(self.task_name)
+        if config is None or config.input_type != "text":
+            return input_data
+        return load_text(input_data)
+
     def run_inference(self, pipeline: Any, input_data: Any, **kwargs) -> Any:
         """Run inference using the pipeline.
         
@@ -119,21 +130,6 @@ class TransformersGenericTask(BaseTask):
                     # Common patterns
                     if "generated_text" in first:
                         text = "\n".join(r.get("generated_text", "") for r in result)
-                        with open(output_path, "w", encoding="utf-8") as f:
-                            f.write(text)
-                        return output_path
-                    elif "summary_text" in first:
-                        text = "\n".join(r.get("summary_text", "") for r in result)
-                        with open(output_path, "w", encoding="utf-8") as f:
-                            f.write(text)
-                        return output_path
-                    elif "translation_text" in first:
-                        text = "\n".join(r.get("translation_text", "") for r in result)
-                        with open(output_path, "w", encoding="utf-8") as f:
-                            f.write(text)
-                        return output_path
-                    elif "answer" in first:
-                        text = first.get("answer", "")
                         with open(output_path, "w", encoding="utf-8") as f:
                             f.write(text)
                         return output_path

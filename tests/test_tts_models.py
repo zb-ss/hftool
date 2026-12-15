@@ -264,9 +264,9 @@ class TestSeedIsNotForwardedToTransformers:
         from hftool.tasks.transformers_generic import create_task
 
         seen = {}
-        task = create_task(task_name="summarization", device="cpu")
-        task.run_inference(lambda data, **kw: seen.update(kw) or "ok", "text", seed=5, max_length=9)
-        assert seen == {"max_length": 9}
+        task = create_task(task_name="text-generation", device="cpu")
+        task.run_inference(lambda data, **kw: seen.update(kw) or "ok", "text", seed=5, max_new_tokens=9)
+        assert seen == {"max_new_tokens": 9}
 
     def test_tts_transformers_path_consumes_seed(self):
         from hftool.tasks.text_to_speech import TextToSpeechTask

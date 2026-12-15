@@ -53,6 +53,16 @@ stop_timeout_seconds = 10
 [runtime.vision_language]
 default_prompt = "Describe this image in detail."
 
+[runtime.seq2seq]
+# New tokens generated when neither the user nor the model's generation settings set an output length.
+fallback_max_new_tokens = 256
+# Input token limit when neither the tokenizer nor the model declares one.
+fallback_max_input_tokens = 1024
+
+[runtime.text_input]
+# Largest text file (bytes) that -i reads as the input; bigger files are rejected.
+max_file_bytes = 10485760
+
 [runtime.tui.input_extensions]
 image = [".png", ".jpg", ".jpeg", ".webp", ".bmp"]
 audio = [".wav", ".mp3", ".flac", ".m4a", ".ogg"]
@@ -823,15 +833,6 @@ default = true
 description = "Sentiment analysis (positive/negative)"
 status = "standard"
 
-[tasks."question-answering".models."distilbert-squad"]
-repo_id = "distilbert-base-cased-distilled-squad"
-name = "DistilBERT SQuAD"
-model_type = "transformers"
-size_gb = 0.26
-default = true
-description = "Question answering from context"
-status = "standard"
-
 [tasks."summarization".models."bart-cnn"]
 repo_id = "facebook/bart-large-cnn"
 name = "BART CNN"
@@ -840,6 +841,8 @@ size_gb = 1.6
 default = true
 description = "Text summarization"
 status = "standard"
+# Alternative framework exports and the pickle copy of the safetensors weights.
+ignore_patterns = ["*.msgpack", "*.h5", "*.ot", "flax_model*", "tf_model*", "*.bin"]
 
 [tasks."translation".models."opus-mt-en-de"]
 repo_id = "Helsinki-NLP/opus-mt-en-de"
@@ -849,6 +852,9 @@ size_gb = 0.3
 default = true
 description = "English to German translation"
 status = "standard"
+dependencies = ["sentencepiece>=0.1.99"]
+# Alternative framework exports; only the PyTorch weights are loaded.
+ignore_patterns = ["*.msgpack", "*.h5", "*.ot", "flax_model*", "tf_model*"]
 
 [tasks."translation".models."opus-mt-en-fr"]
 repo_id = "Helsinki-NLP/opus-mt-en-fr"
@@ -858,6 +864,9 @@ size_gb = 0.3
 default = false
 description = "English to French translation"
 status = "standard"
+dependencies = ["sentencepiece>=0.1.99"]
+# Alternative framework exports; only the PyTorch weights are loaded.
+ignore_patterns = ["*.msgpack", "*.h5", "*.ot", "flax_model*", "tf_model*"]
 
 [tasks."translation".models."opus-mt-en-es"]
 repo_id = "Helsinki-NLP/opus-mt-en-es"
@@ -867,6 +876,9 @@ size_gb = 0.3
 default = false
 description = "English to Spanish translation"
 status = "standard"
+dependencies = ["sentencepiece>=0.1.99"]
+# Alternative framework exports; only the PyTorch weights are loaded.
+ignore_patterns = ["*.msgpack", "*.h5", "*.ot", "flax_model*", "tf_model*"]
 
 [tasks."image-classification".models."vit-base"]
 repo_id = "google/vit-base-patch16-224"
@@ -925,21 +937,3 @@ default = false
 description = "InternVL 3.5 multimodal VLM (non-Qwen alternative)"
 status = "standard"
 dependencies = ["transformers>=4.45.0", "accelerate>=0.26.0"]
-
-[tasks."image-to-text".models."blip-captioning"]
-repo_id = "Salesforce/blip-image-captioning-base"
-name = "BLIP Captioning"
-model_type = "transformers"
-size_gb = 0.9
-default = true
-description = "Image captioning with BLIP"
-status = "standard"
-
-[tasks."image-to-text".models."blip-captioning-large"]
-repo_id = "Salesforce/blip-image-captioning-large"
-name = "BLIP Captioning Large"
-model_type = "transformers"
-size_gb = 1.8
-default = false
-description = "Image captioning with BLIP (large)"
-status = "standard"
