@@ -17,12 +17,12 @@ import click
 def tui_command(native: bool, gpu: str | None):
     """Launch interactive TUI (Terminal User Interface).
 
-    Runs inside Docker by default for consistent dependencies (PyTorch, ROCm,
-    textual). All GPU setup is handled automatically.
+    Runs natively on Apple Silicon and inside Docker by default elsewhere.
+    On Apple Silicon, install the local TUI dependencies first.
 
     \b
     Examples:
-      hftool tui                       # Launch TUI (via Docker)
+      hftool tui                       # Launch TUI (native on Apple Silicon)
       hftool tui --native              # Launch TUI natively (dev mode)
       hftool tui --gpu 1               # Use specific GPU
     """
@@ -86,6 +86,13 @@ def _run_docker_tui(gpu: str | None):
 
     hw = detect_hardware()
 
+    if hw.platform == GPUPlatform.MPS:
+        click.echo("Note: Docker GPU passthrough is not supported on Apple Silicon.", err=True)
+        click.echo("Launching TUI natively instead...", err=True)
+        click.echo("")
+        _run_native_tui()
+        return
+
     if not hw.docker_available:
         click.echo("Error: Docker is not installed or not running.", err=True)
         click.echo("")
@@ -93,13 +100,6 @@ def _run_docker_tui(gpu: str | None):
         click.echo("  1. Install Docker: https://docs.docker.com/get-docker/", err=True)
         click.echo("  2. Run natively:   hftool tui --native", err=True)
         sys.exit(1)
-
-    if hw.platform == GPUPlatform.MPS:
-        click.echo("Note: Docker GPU passthrough is not supported on Apple Silicon.", err=True)
-        click.echo("Launching TUI natively instead...", err=True)
-        click.echo("")
-        _run_native_tui()
-        return
 
     # Parse GPU selection
     gpu_indices = None
