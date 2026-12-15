@@ -54,6 +54,11 @@ dependencies = ["diffusers>=0.40.0"]
 num_inference_steps = 20
 ```
 
+Image-to-image entries must always set `pipeline_class` to a pipeline whose call accepts `image` (for example
+`StableDiffusionXLImg2ImgPipeline`), because a repository's default pipeline may be text-to-image and would silently
+ignore the input image. A catalog test enforces this against `IMAGE_CONDITIONED_PIPELINES` in
+`tests/test_model_catalog.py`; add a new class there once you have checked that its call accepts `image`.
+
 Pin `revision` to a commit so every user downloads the same files.
 
 ### Step 2: Test Your Model
