@@ -129,7 +129,6 @@ class TextToVideoTask(TextInputMixin, BaseTask):
 
     def _prepare_load(self, model: str) -> Tuple[str, Any, List[Any], str]:
         """Resolve device, dtype, visible GPUs and the placement mode for a load."""
-        import os
         from hftool.core.device import detect_device, get_all_gpus, configure_rocm_env
         from hftool.core.video_placement import resolve_video_placement_mode
 
@@ -151,7 +150,6 @@ class TextToVideoTask(TextInputMixin, BaseTask):
 
     def _single_gpu_mode(self, model: str, dtype: Any) -> str:
         """Placement mode after sharding was dropped; keeps the explicit offload setting and RAM guard."""
-        import os
         from hftool.core.video_placement import resolve_video_placement_mode
 
         single_env = {k: v for k, v in os.environ.items() if k != "HFTOOL_MULTI_GPU"}
@@ -271,7 +269,6 @@ class TextToVideoTask(TextInputMixin, BaseTask):
     @staticmethod
     def _does_not_fit_error(detail: str) -> Any:
         """The out-of-memory error that makes the OOM ladder continue to CPU offload."""
-        import os
 
         from hftool.core.device import is_cpu_offload_disabled, is_multi_gpu_value
         from hftool.utils.errors import HFToolError

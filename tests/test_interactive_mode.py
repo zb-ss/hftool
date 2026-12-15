@@ -224,7 +224,6 @@ class TestFullWizardFlow:
     def test_full_wizard_structure(self):
         """Test that wizard module has expected structure."""
         from hftool.io.interactive_mode import (
-            run_interactive_mode,
             check_interactive_mode,
             is_inquirer_available,
             _select_task,
