@@ -129,7 +129,16 @@ class HFToolApp(App):
     SCREENS = {"home": HomeScreen}
 
     def on_mount(self) -> None:
+        # Worker threads must not open click prompts the user cannot see or answer.
+        from hftool.core.download import set_full_screen_ui_active
+
+        set_full_screen_ui_active(True)
         self.push_screen("home")
+
+    def on_unmount(self) -> None:
+        from hftool.core.download import set_full_screen_ui_active
+
+        set_full_screen_ui_active(False)
 
     def on_text_selected(self) -> None:
         """Auto-copy selected text to clipboard when user highlights with mouse.

@@ -883,13 +883,10 @@ def ensure_model_file_available(
     if get_model_file_status(repo_id, filename, revision) == "downloaded":
         return get_model_file_path(repo_id, filename)
 
-    auto_env = os.environ.get("HFTOOL_AUTO_DOWNLOAD", "").lower()
-    if auto_env in ("1", "true", "yes"):
-        auto_download = True
-    elif auto_env in ("0", "false", "no"):
-        auto_download = False
+    auto_download = _configured_auto_download(auto_download)
 
     if not auto_download:
+        _require_terminal_for_download(task_name, model_name)
         click.echo("")
         click.echo(f"Profile adapter not found: {model_name}")
         click.echo(f"  Repo: {repo_id}")
@@ -1103,6 +1100,43 @@ def prompt_download(
         return None
 
 
+_FULL_SCREEN_UI_ACTIVE = False
+
+
+def set_full_screen_ui_active(active: bool) -> None:
+    """Record that a full-screen UI owns the terminal, so console prompts cannot be answered."""
+    global _FULL_SCREEN_UI_ACTIVE
+    _FULL_SCREEN_UI_ACTIVE = active
+
+
+def _can_prompt() -> bool:
+    """A download question can only be answered on a terminal that no full-screen UI owns."""
+    if _FULL_SCREEN_UI_ACTIVE:
+        return False
+    try:
+        stdin = sys.stdin
+        return stdin is not None and stdin.isatty()
+    except (AttributeError, ValueError):
+        return False
+
+
+def _require_terminal_for_download(task_name: str, model_name: str) -> None:
+    """Raise a clear error instead of prompting when stdin is not a terminal."""
+    if _can_prompt():
+        return
+    from hftool.utils.errors import HFToolError
+
+    raise HFToolError(
+        f"{model_name} is not downloaded, and the download cannot be confirmed here (no interactive terminal). "
+        f"Set HFTOOL_AUTO_DOWNLOAD=1 to download without asking, or download it first with "
+        f"'hftool download -t {task_name} -m <model>' or the TUI Models screen.",
+        suggestion=(
+            "Set HFTOOL_AUTO_DOWNLOAD=1 (or auto_download = true in the user config), "
+            f"or run: hftool download -t {task_name} -m <model>"
+        ),
+    )
+
+
 def _configured_auto_download(auto_download: bool) -> bool:
     """Environment first, then the user config's ``[defaults] auto_download``, else the argument.
 
@@ -1142,6 +1176,7 @@ def ensure_model_available(
 
     Raises:
         SystemExit: If model not available and user cancelled download
+        HFToolError: If the model is missing, auto-download is off and there is no terminal to ask on
     """
     # Check if already downloaded
     if is_model_downloaded(repo_id, revision):
@@ -1175,6 +1210,8 @@ def ensure_model_available(
             pip_dependencies=pip_dependencies,
             progress_callback=progress_callback,
         )
+
+    _require_terminal_for_download(task_name, model_name)
 
     # Interactive prompt
     result = prompt_download(

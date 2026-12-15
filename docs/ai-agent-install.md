@@ -73,9 +73,10 @@ Rules
      Paths B-D:   hftool -t tts -m kokoro -i "Hello from hftool" -o hello.wav --dry-run
 
 4. Offer me one small real run and wait for my yes. It downloads the Kokoro
-   text-to-speech model, about 300 MB:
-     Path A:      hftool docker run -- -t tts -m kokoro -i "Hello from hftool" -o hello.wav
-     Paths B-D:   hftool -t tts -m kokoro -i "Hello from hftool" -o hello.wav
+   text-to-speech model, about 300 MB. HFTOOL_AUTO_DOWNLOAD=1 answers hftool's
+   own download question, which you cannot answer without a terminal:
+     Path A:      HFTOOL_AUTO_DOWNLOAD=1 hftool docker run -- -t tts -m kokoro -i "Hello from hftool" -o hello.wav
+     Paths B-D:   HFTOOL_AUTO_DOWNLOAD=1 hftool -t tts -m kokoro -i "Hello from hftool" -o hello.wav
    Then confirm that hello.wav exists and is not empty.
 
 5. Report back:
@@ -104,5 +105,6 @@ Rules
 - **NVIDIA GPUs and CPU-only machines** have no published image; the
   native install is the simple path. To run them in Docker anyway, build the
   image from a source checkout; see [Docker Guide](docker.md).
-- **Models download on first use.** Inside Docker, hftool downloads them
-  without asking, so the prompt makes the agent ask you before any real run.
+- **Models download on first use.** hftool asks before a download and stops
+  with an error when there is no terminal to ask in. The prompt therefore makes
+  the agent ask you first and then set `HFTOOL_AUTO_DOWNLOAD=1` for that one run.

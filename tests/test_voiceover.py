@@ -144,6 +144,11 @@ class TestVoiceoverTTSLoading:
         task._load_tts()
         return task, seen
 
+    def test_tts_download_asks_by_default(self, monkeypatch, tmp_path):
+        task, seen = self._load(monkeypatch, tmp_path, tts_model="phonon")
+        # False means "ask unless HFTOOL_AUTO_DOWNLOAD or the user config opts in".
+        assert seen["ensure"]["auto_download"] is False
+
     def test_catalog_voice_used_when_none_given(self, monkeypatch, tmp_path):
         task, seen = self._load(monkeypatch, tmp_path, tts_model="phonon")
         assert task.voice == "Hadley"
