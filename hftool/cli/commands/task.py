@@ -613,6 +613,7 @@ def run_task_command(
 
         # Embed metadata in output file
         if output_file and embed_metadata and os.path.exists(output_file):
+            from hftool.core.metadata import catalog_output_params
             from hftool.core.metadata import embed_metadata as do_embed_metadata
 
             # Extract prompt from input_data
@@ -634,7 +635,7 @@ def run_task_command(
                 model=model or model_repo_id,
                 prompt=prompt,
                 seed=seed,
-                extra_params=extra_kwargs,
+                extra_params=catalog_output_params(extra_kwargs, model_info, dtype),
                 verbose=verbose and not quiet and not output_json,
             )
 

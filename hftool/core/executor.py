@@ -578,25 +578,13 @@ def execute_task(request: TaskRequest) -> TaskResult:
             device, dtype, load_kwargs, infer_kwargs, filtered_kwargs,
         )
 
-        metadata_kwargs = dict(extra_kwargs)
-        if model_info:
-            metadata_kwargs["catalog"] = {
-                "repo_id": model_info.repo_id,
-                "revision": model_info.revision,
-                "profile": model_info.profile,
-                "dtype": dtype or model_info.dtype,
-                "pipeline_class": model_info.pipeline_class,
-                "inference_defaults": dict(model_info.inference_defaults),
-                "adapter_repo_id": model_info.adapter.repo_id if model_info.adapter else None,
-                "adapter_revision": model_info.adapter.revision if model_info.adapter else None,
-                "adapter_weight_name": model_info.adapter.weight_name if model_info.adapter else None,
-            }
-
         # Embed exact catalog/profile provenance with the generation settings.
         if output_file and request.embed_metadata and os.path.exists(output_file):
+            from hftool.core.metadata import catalog_output_params
+
             _embed_output_metadata(
                 output_file, resolved_task, model or model_repo_id,
-                request.input_data, seed, metadata_kwargs,
+                request.input_data, seed, catalog_output_params(extra_kwargs, model_info, dtype),
             )
 
         elapsed = time.time() - start_time
