@@ -584,7 +584,7 @@ def main(
         from hftool.cli.commands.task import run_task_command
 
         # Handle interactive mode or missing input
-        if input_data is None and not interactive:
+        if input_data is None and not interactive and not (batch or batch_json):
             click.echo("Error: Missing option '--input' / '-i' (or use --interactive).", err=True)
             sys.exit(1)
 

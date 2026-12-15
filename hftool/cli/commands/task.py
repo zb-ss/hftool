@@ -1,5 +1,7 @@
 """Task execution command — run and run_task_command."""
 
+import contextlib
+import io
 import os
 import sys
 from typing import Any, Dict, Optional, Tuple
@@ -263,6 +265,7 @@ def run_task_command(
 
                 # Process each entry with its own params
                 results = []
+                dry_run_results = []
                 success_count = 0
                 failure_count = 0
 
@@ -277,32 +280,72 @@ def run_task_command(
 
                     # Run single task without re-entering batch mode
                     try:
-                        run_task_command(
-                            ctx=ctx,
-                            task=task,
-                            model=model,
-                            input_data=entry_input,
-                            output_file=entry_output,
-                            device=device,
-                            dtype=dtype,
-                            seed=seed,
-                            interactive=False,
-                            verbose=False,  # Suppress verbose for batch
-                            quiet=True,  # Suppress output
-                            output_json=False,
-                            embed_metadata=embed_metadata,
-                            open_output=False,  # Don't open files in batch
-                            gpu=gpu,
-                            dry_run=dry_run,
-                            _batch_entry_params=entry_params,
-                            _skip_batch=True,
-                        )
+                        if dry_run and output_json:
+                            buf = io.StringIO()
+                            with contextlib.redirect_stdout(buf):
+                                run_task_command(
+                                    ctx=ctx,
+                                    task=task,
+                                    model=model,
+                                    input_data=entry_input,
+                                    output_file=entry_output,
+                                    device=device,
+                                    dtype=dtype,
+                                    seed=seed,
+                                    interactive=False,
+                                    verbose=False,
+                                    quiet=False,
+                                    output_json=True,
+                                    embed_metadata=embed_metadata,
+                                    open_output=False,
+                                    gpu=gpu,
+                                    dry_run=True,
+                                    _batch_entry_params=entry_params,
+                                    _skip_batch=True,
+                                )
+                            raw_preview = buf.getvalue().strip()
+                            try:
+                                preview_data = json_module.loads(raw_preview) if raw_preview else None
+                            except ValueError:
+                                preview_data = raw_preview
+                            dry_run_results.append({
+                                "input": entry_input,
+                                "success": True,
+                                "preview": preview_data,
+                            })
+                        else:
+                            run_task_command(
+                                ctx=ctx,
+                                task=task,
+                                model=model,
+                                input_data=entry_input,
+                                output_file=entry_output,
+                                device=device,
+                                dtype=dtype,
+                                seed=seed,
+                                interactive=False,
+                                verbose=False,  # Suppress verbose for batch
+                                quiet=not dry_run,  # Suppress output unless previewing
+                                output_json=False,
+                                embed_metadata=embed_metadata,
+                                open_output=False,  # Don't open files in batch
+                                gpu=gpu,
+                                dry_run=dry_run,
+                                _batch_entry_params=entry_params,
+                                _skip_batch=True,
+                            )
                         success_count += 1
                         if not quiet and not output_json:
                             click.echo("  ✓ Success")
                     except Exception as e:
                         failure_count += 1
-                        if not quiet and not output_json:
+                        if dry_run and output_json:
+                            dry_run_results.append({
+                                "input": entry_input,
+                                "success": False,
+                                "error": str(e),
+                            })
+                        elif not quiet and not output_json:
                             click.echo(click.style(f"  ✗ Failed: {e}", fg="red"), err=True)
 
                 # Print summary
@@ -318,6 +361,8 @@ def run_task_command(
                         "succeeded": success_count,
                         "failed": failure_count,
                     }
+                    if dry_run:
+                        result_data["results"] = dry_run_results
                     click.echo(json_module.dumps(result_data, indent=2))
 
                 return
@@ -344,18 +389,91 @@ def run_task_command(
                 }
                 output_extension = output_ext_map.get(task_config.output_type, ".out")
 
-                # Process batch
-                results, success_count, failure_count = process_batch(
-                    task=task,
-                    inputs=inputs,
-                    model=model,
-                    device=device,
-                    dtype=dtype,
-                    output_dir=batch_output_dir,
-                    output_extension=output_extension,
-                    extra_kwargs=extra_kwargs,
-                    verbose=not quiet and not output_json,
-                )
+                dry_run_results = []
+                if dry_run:
+                    success_count = 0
+                    failure_count = 0
+                    for i, inp in enumerate(inputs):
+                        if not quiet and not output_json:
+                            click.echo(f"[{i+1}/{len(inputs)}] Dry run: {inp}")
+                        try:
+                            if output_json:
+                                buf = io.StringIO()
+                                with contextlib.redirect_stdout(buf):
+                                    run_task_command(
+                                        ctx=ctx,
+                                        task=task,
+                                        model=model,
+                                        input_data=inp,
+                                        output_file=None,
+                                        device=device,
+                                        dtype=dtype,
+                                        seed=seed,
+                                        interactive=False,
+                                        verbose=False,
+                                        quiet=False,
+                                        output_json=True,
+                                        embed_metadata=embed_metadata,
+                                        open_output=False,
+                                        gpu=gpu,
+                                        dry_run=True,
+                                        _skip_batch=True,
+                                    )
+                                raw_preview = buf.getvalue().strip()
+                                try:
+                                    preview_data = json_module.loads(raw_preview) if raw_preview else None
+                                except ValueError:
+                                    preview_data = raw_preview
+                                dry_run_results.append({
+                                    "input": inp,
+                                    "success": True,
+                                    "preview": preview_data,
+                                })
+                            else:
+                                run_task_command(
+                                    ctx=ctx,
+                                    task=task,
+                                    model=model,
+                                    input_data=inp,
+                                    output_file=None,
+                                    device=device,
+                                    dtype=dtype,
+                                    seed=seed,
+                                    interactive=False,
+                                    verbose=False,
+                                    quiet=quiet,
+                                    output_json=False,
+                                    embed_metadata=embed_metadata,
+                                    open_output=False,
+                                    gpu=gpu,
+                                    dry_run=True,
+                                    _skip_batch=True,
+                                )
+                            success_count += 1
+                        except Exception as e:
+                            failure_count += 1
+                            if output_json:
+                                dry_run_results.append({
+                                    "input": inp,
+                                    "success": False,
+                                    "error": str(e),
+                                })
+                            elif not quiet and not output_json:
+                                click.echo(click.style(f"  ✗ Failed: {e}", fg="red"), err=True)
+                    results = []
+                else:
+                    # Process batch
+                    results, success_count, failure_count = process_batch(
+                        task=task,
+                        inputs=inputs,
+                        model=model,
+                        device=device,
+                        dtype=dtype,
+                        output_dir=batch_output_dir,
+                        output_extension=output_extension,
+                        extra_kwargs=extra_kwargs,
+                        verbose=not quiet and not output_json,
+                    )
 
                 # Print summary
                 if not quiet and not output_json:
@@ -369,7 +487,7 @@ def run_task_command(
                         "total": len(inputs),
                         "succeeded": success_count,
                         "failed": failure_count,
-                        "results": [
+                        "results": dry_run_results if dry_run else [
                             {
                                 "input": r.input_file,
                                 "output": r.output_file,

@@ -237,3 +237,56 @@ class TestBatch:
         assert calls[1]["input_data"] == "second prompt"
         assert calls[1]["output_file"] == str(tmp_path / "two.png")
         assert calls[1]["steps"] == 25
+
+    def test_batch_and_batch_json_dry_run_without_input_flag(self, tmp_path, monkeypatch):
+        """--batch and --batch-json should honor --dry-run and not require -i."""
+        from click.testing import CliRunner
+        from hftool.cli.main import main
+
+        f1 = tmp_path / "one.txt"
+        f2 = tmp_path / "two.txt"
+        f1.write_text("first")
+        f2.write_text("second")
+        batch_txt = tmp_path / "inputs.txt"
+        batch_txt.write_text(f"{f1}\n{f2}\n")
+
+        batch_json = tmp_path / "inputs.json"
+        batch_json.write_text(json.dumps([
+            {"input": "json one"},
+            {"input": "json two"},
+        ]))
+
+        monkeypatch.setattr(
+            "hftool.core.batch.process_batch",
+            lambda *a, **kw: (_ for _ in ()).throw(AssertionError("process_batch should not run on --dry-run")),
+        )
+
+        runner = CliRunner()
+
+        res_txt = runner.invoke(main, ["-t", "t2i", "--batch", str(batch_txt), "--dry-run"])
+        assert res_txt.exit_code == 0, res_txt.output
+        assert f"Dry run: {f1}" in res_txt.output
+        assert f"Dry run: {f2}" in res_txt.output
+        assert "2 succeeded, 0 failed" in res_txt.output
+
+        res_json = runner.invoke(main, ["-t", "t2i", "--batch-json", str(batch_json), "--dry-run"])
+        assert res_json.exit_code == 0, res_json.output
+        assert "Processing: json one" in res_json.output
+        assert "Processing: json two" in res_json.output
+        assert "2 succeeded, 0 failed" in res_json.output
+
+        res_txt_json = runner.invoke(main, ["-t", "t2i", "--batch", str(batch_txt), "--dry-run", "--json"])
+        assert res_txt_json.exit_code == 0, res_txt_json.output
+        parsed_txt = json.loads(res_txt_json.output)
+        assert parsed_txt["batch_mode"] == "file"
+        assert parsed_txt["total"] == 2
+        assert parsed_txt["succeeded"] == 2
+        assert len(parsed_txt["results"]) == 2
+
+        res_json_json = runner.invoke(main, ["-t", "t2i", "--batch-json", str(batch_json), "--dry-run", "--json"])
+        assert res_json_json.exit_code == 0, res_json_json.output
+        parsed_json = json.loads(res_json_json.output)
+        assert parsed_json["batch_mode"] == "json"
+        assert parsed_json["total"] == 2
+        assert parsed_json["succeeded"] == 2
+        assert len(parsed_json["results"]) == 2
