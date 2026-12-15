@@ -342,7 +342,7 @@ class _GpuReexecGroup(click.Group):
 )
 @click.option(
     "--input", "-i", "input_data", default=None, shell_complete=complete_input,
-    help="Input data (text, file path, @ reference, @? for interactive, @*.ext for glob)",
+    help="Input data (text, file path, @ reference, @? for guided JSON input, @*.ext for glob)",
 )
 @click.option("--output-file", "-o", default=None, help="Output file path (auto-generated if omitted)")
 @click.option(
@@ -426,7 +426,6 @@ def main(
     \b
     FILE PICKER (@ syntax):
       @           Interactive file picker
-      @?          Interactive with fuzzy search
       @.          Pick from current directory
       @~          Pick from home directory
       @/path/     Pick from specific directory
@@ -437,7 +436,8 @@ def main(
     INTERACTIVE MODE:
       hftool -I                                  # Full interactive wizard
       hftool --interactive-wizard                # Same as above
-      hftool -t i2i --interactive                # Guided JSON builder for input
+      hftool -t i2i --interactive                # Guided JSON builder (i2i and i2v only)
+      hftool -t i2v -i @?                       # Same builder via -i @?
 
     \b
     MANAGE MODELS:
@@ -451,12 +451,15 @@ def main(
       # Text-to-Image with Z-Image
       hftool -t text-to-image -i "A cat in space" -o cat.png
 
+    \b
       # Interactive file selection
       hftool -t t2i -i @ -o output.png
 
+    \b
       # Pass extra arguments (after --)
       hftool -t t2i -i "A cat" -o cat.png -- --num_inference_steps 20
 
+    \b
       # Reproducible generation with seed
       hftool -t t2i -i "A cat" -o cat.png --seed 42
     """
