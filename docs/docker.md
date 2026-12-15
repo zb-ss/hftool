@@ -143,7 +143,36 @@ hftool docker cleanup          # list running hftool containers and ask before s
 hftool docker cleanup --yes    # stop without asking
 ```
 
-## Legacy: install.sh
+## Installer script: install.sh
 
-`install.sh` in the repository root is a legacy installer and is not recommended. It builds the image locally from a
-clone and installs a Docker-only wrapper at `~/.local/bin/hftool`, which replaces a pipx-installed `hftool`.
+`install.sh` in the repository root automates the steps in [Installation](installation.md):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/zb-ss/hftool/master/install.sh | bash
+```
+
+- It installs `hftool` with pipx, or upgrades it when it is already installed. If pipx is missing, it offers to install
+  it with the system package manager (apt, dnf, pacman or Homebrew), or prints the command to run.
+- Linux with an AMD GPU and a working Docker: it installs `hftool`, then runs `hftool docker pull` to fetch the
+  published image. It does not build an image, clone the repository or write a wrapper script.
+- Linux with an AMD GPU but no working Docker: it installs `hftool` and tells you to install Docker and run
+  `hftool docker pull`. For a native ROCm install instead, run `pipx install --force "hftool[all]"`, then replace
+  PyTorch with its ROCm build as described in [Installation](installation.md).
+- Every other system: it installs `hftool[all]` and points to the native steps in [Installation](installation.md). If
+  `hftool` was already installed without extras, it never reinstalls it for you. It prints the
+  `pipx install --force "hftool[all]"` command instead, because that replaces any PyTorch build you installed yourself.
+- Questions are asked on the terminal even when the script is piped into bash, and the default answer is no. Without a
+  terminal, or when the answer cannot be read, it does not install pipx unless `--yes` is passed.
+- A Docker wrapper left at `~/.local/bin/hftool` by the earlier version of this script is renamed, not deleted, so the
+  pipx command takes its place.
+
+Options:
+
+- `--yes` answers yes to every question.
+- `--no-pull` skips the image pull.
+
+Pass them after `bash -s --`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/zb-ss/hftool/master/install.sh | bash -s -- --yes
+```
