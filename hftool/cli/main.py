@@ -331,7 +331,45 @@ class _GpuReexecGroup(click.Group):
         return super().main(args, **kwargs)
 
 
+def _get_docker_image_version() -> Optional[str]:
+    """Return the local Docker image's OCI version label when running on a Docker host."""
+    import shutil
+
+    if os.environ.get("HFTOOL_IN_DOCKER") or not shutil.which("docker"):
+        return None
+    try:
+        from hftool.utils.docker import detect_hardware, get_image_version_label
+
+        hw = detect_hardware()
+        if hw.image_available and hw.recommended_image:
+            return get_image_version_label(hw.recommended_image)
+    except Exception:
+        pass
+    return None
+
+
+def _version_callback(ctx: click.Context, _param: click.Parameter, value: bool) -> None:
+    if not value or ctx.resilient_parsing:
+        return
+    from hftool import __version__
+
+    line = f"hftool, version {__version__}"
+    docker_version = _get_docker_image_version()
+    if docker_version:
+        line = f"{line} (docker image {docker_version})"
+    click.echo(line)
+    ctx.exit()
+
+
 @click.group(cls=_GpuReexecGroup, invoke_without_command=True)
+@click.option(
+    "--version",
+    is_flag=True,
+    is_eager=True,
+    expose_value=False,
+    callback=_version_callback,
+    help="Show the version and exit.",
+)
 @click.option(
     "--task", "-t", default=None, shell_complete=complete_tasks,
     help="Task to perform (e.g., text-to-image, tts, asr)",

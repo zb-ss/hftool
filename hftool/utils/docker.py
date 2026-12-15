@@ -420,6 +420,31 @@ def check_image_available(image_name: str) -> bool:
         return False
 
 
+def get_image_version_label(image_name: str) -> Optional[str]:
+    """Return the ``org.opencontainers.image.version`` label for a local image, if set."""
+    try:
+        result = subprocess.run(
+            [
+                "docker",
+                "image",
+                "inspect",
+                "--format",
+                '{{index .Config.Labels "org.opencontainers.image.version"}}',
+                image_name,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if result.returncode == 0:
+            label = result.stdout.strip()
+            if label and label != "<no value>":
+                return label
+    except Exception:
+        pass
+    return None
+
+
 @dataclass(frozen=True)
 class ImageChoice:
     """The Docker image to use and where the choice came from."""
