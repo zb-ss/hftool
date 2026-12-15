@@ -106,6 +106,8 @@ Choose a mode (Auto, Re-voice or From Script), then the video, script and output
 - Capture interval: automatic, or a fixed number of seconds.
 - Auto and Re-voice show the script in an editor before speech is generated, with Continue, Save Script,
   Load Script, View Keyframes and Cancel.
+- JSON scripts loaded in From Script mode, and the Auto and Re-voice script editor, may set `voice` and
+  `emotion` per segment (see [voiceover.md](voiceover.md#per-segment-voice-and-emotion)).
 
 | Key | Action |
 |-----|--------|

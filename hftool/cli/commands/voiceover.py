@@ -160,6 +160,9 @@ def voiceover_command(
             )
     except Exception as e:
         click.echo(click.style(f"Error: {e}", fg="red"), err=True)
+        suggestion = getattr(e, "suggestion", None)
+        if suggestion:
+            click.echo(f"Suggestion: {suggestion}", err=True)
         sys.exit(1)
     finally:
         task.cleanup()

@@ -42,16 +42,19 @@ def sanitize_path(path_str: str) -> str:
 class HFToolError(Exception):
     """Base exception with user-friendly message and suggestion."""
     
-    def __init__(self, message: str, suggestion: Optional[str] = None, original_error: Optional[Exception] = None):
+    def __init__(self, message: str, suggestion: Optional[str] = None, original_error: Optional[Exception] = None,
+                 sanitize: bool = True):
         """Initialize HFToolError.
         
         Args:
             message: User-friendly error message
             suggestion: Actionable suggestion to fix the error
             original_error: Original exception that was caught
+            sanitize: Set False when ``message`` already contains sanitised text (for example the
+                message of another HFToolError), so its paths are not rewritten a second time
         """
         # Security: Sanitize paths in message (H-2)
-        self.message = self._sanitize_message(message)
+        self.message = self._sanitize_message(message) if sanitize else message
         self.suggestion = suggestion
         self.original_error = original_error
         super().__init__(self.message)

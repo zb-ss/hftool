@@ -56,31 +56,101 @@ class TestVoiceoverTaskFactory:
 
 
 class TestVoiceoverModelResolution:
-    """Tests for TTS model resolution in VoiceoverTask."""
+    """Tests for TTS model resolution for the voiceover pipeline."""
 
     def test_resolve_kokoro(self):
-        from hftool.tasks.voiceover import VoiceoverTask
-        task = VoiceoverTask()
-        resolved = task._resolve_tts_model("kokoro")
-        assert resolved == "hexgrad/Kokoro-82M"
+        from hftool.tasks.voiceover import resolve_voiceover_tts_model
+        key, info = resolve_voiceover_tts_model("kokoro")
+        assert key == "kokoro"
+        assert info.repo_id == "hexgrad/Kokoro-82M"
 
     def test_resolve_chatterbox(self):
-        from hftool.tasks.voiceover import VoiceoverTask
-        task = VoiceoverTask()
-        resolved = task._resolve_tts_model("chatterbox")
-        assert resolved == "ResembleAI/chatterbox"
+        from hftool.tasks.voiceover import resolve_voiceover_tts_model
+        _, info = resolve_voiceover_tts_model("chatterbox")
+        assert info.repo_id == "ResembleAI/chatterbox"
 
     def test_resolve_full_repo_id(self):
-        from hftool.tasks.voiceover import VoiceoverTask
-        task = VoiceoverTask()
-        resolved = task._resolve_tts_model("hexgrad/Kokoro-82M")
-        assert resolved == "hexgrad/Kokoro-82M"
+        from hftool.tasks.voiceover import resolve_voiceover_tts_model
+        key, _ = resolve_voiceover_tts_model("hexgrad/Kokoro-82M")
+        assert key == "kokoro"
 
-    def test_resolve_unknown_passes_through(self):
+    def test_catalog_key_matches_case_insensitively(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HFTOOL_CONFIG", str(tmp_path))
+        from hftool.tasks.voiceover import resolve_voiceover_tts_model
+        key, _ = resolve_voiceover_tts_model("Kokoro")
+        assert key == "kokoro"
+        key, _ = resolve_voiceover_tts_model("CHATTERBOX")
+        assert key == "chatterbox"
+
+    def test_unknown_model_points_to_custom_registration(self, tmp_path, monkeypatch):
+        import pytest
+        monkeypatch.setenv("HFTOOL_CONFIG", str(tmp_path))
+        from hftool.tasks.voiceover import resolve_voiceover_tts_model
+        from hftool.utils.errors import HFToolError
+        with pytest.raises(HFToolError) as exc_info:
+            resolve_voiceover_tts_model("some-org/some-tts")
+        assert "'some-org/some-tts'" in exc_info.value.message
+        suggestion = exc_info.value.suggestion
+        assert "register" in suggestion
+        assert "press f" in suggestion
+        assert "text-to-speech" in suggestion
+
+    def test_unknown_model_rejected(self):
+        import pytest
+        from hftool.tasks.voiceover import resolve_voiceover_tts_model
+        from hftool.utils.errors import HFToolError
+        with pytest.raises(HFToolError) as exc_info:
+            resolve_voiceover_tts_model("no-such-tts")
+        assert "Unknown TTS model" in exc_info.value.message
+        assert "kokoro" in exc_info.value.message
+
+    def test_isolated_environment_model_rejected(self):
+        import pytest
+        from hftool.tasks.voiceover import resolve_voiceover_tts_model
+        from hftool.utils.errors import HFToolError
+        with pytest.raises(HFToolError) as exc_info:
+            resolve_voiceover_tts_model("ming-tts-0.5b")
+        message = exc_info.value.message
+        assert "isolated environment" in message
+        assert "kokoro" in message
+        assert "Supported models:" in message
+        assert "ming" not in message.split("Supported models:")[1]
+
+
+class TestVoiceoverRejectsModelUpFront:
+    """An unusable TTS model fails before any pipeline step runs."""
+
+    def _forbid(self, monkeypatch):
         from hftool.tasks.voiceover import VoiceoverTask
-        task = VoiceoverTask()
-        resolved = task._resolve_tts_model("some-custom/model")
-        assert resolved == "some-custom/model"
+
+        def _fail(*args, **kwargs):
+            raise AssertionError("pipeline step started")
+
+        monkeypatch.setattr(VoiceoverTask, "_load_vlm", _fail)
+        monkeypatch.setattr(VoiceoverTask, "_extract_audio", _fail)
+
+    def test_run_auto(self, monkeypatch):
+        import pytest
+        from hftool.tasks.voiceover import VoiceoverTask
+        from hftool.utils.errors import HFToolError
+        self._forbid(monkeypatch)
+        with pytest.raises(HFToolError, match="isolated environment"):
+            VoiceoverTask(tts_model="ming-tts-0.5b").run_auto("demo.mp4", "out.mp4")
+
+    def test_run_revoice(self, monkeypatch):
+        import pytest
+        from hftool.tasks.voiceover import VoiceoverTask
+        from hftool.utils.errors import HFToolError
+        self._forbid(monkeypatch)
+        with pytest.raises(HFToolError, match="isolated environment"):
+            VoiceoverTask(tts_model="ming-tts-0.5b").run_revoice("demo.mp4", "out.mp4")
+
+    def test_run(self):
+        import pytest
+        from hftool.tasks.voiceover import VoiceoverTask
+        from hftool.utils.errors import HFToolError
+        with pytest.raises(HFToolError, match="isolated environment"):
+            VoiceoverTask(tts_model="ming-tts-0.5b").run("missing.srt", "out.wav")
 
 
 class TestFitSegmentPlacement:
@@ -157,3 +227,8 @@ class TestVoiceoverTTSLoading:
     def test_kokoro_default_voice_unchanged(self, monkeypatch, tmp_path):
         task, _ = self._load(monkeypatch, tmp_path, tts_model="kokoro")
         assert task.voice == "af_heart"
+
+    def test_repo_id_gets_catalog_handling(self, monkeypatch, tmp_path):
+        task, seen = self._load(monkeypatch, tmp_path, tts_model="gradium/phonon-31m-en")
+        assert task.voice == "Hadley"
+        assert seen["ensure"]["revision"]

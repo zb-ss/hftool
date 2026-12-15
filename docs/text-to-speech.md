@@ -46,7 +46,8 @@ Set options after `--`: Kokoro takes `--voice` and `--speed`; Chatterbox takes
 #### Ming TTS (experimental)
 
 Ming runs in its own [isolated environment](models.md#isolated-environments),
-built on first use. It is not available in the voiceover pipeline.
+built on first use. The voiceover pipeline rejects it: `--tts-model ming-tts-0.5b` stops with an error before any
+work starts.
 
 ```bash
 hftool -t tts -m ming-tts-0.5b -i "Welcome to the tour." -o ming.wav -- --voice US_Emma
@@ -99,6 +100,9 @@ hftool -t tts -m chatterbox -i "Your text here" -o output.wav \
 hftool -t tts -m chatterbox -i "Exciting news!" -o excited.wav \
        -- --voice_ref my-voice.wav --exaggeration 0.7
 ```
+
+JSON voiceover scripts can set a reference recording and an emotion per segment; see
+[voiceover.md](voiceover.md#per-segment-voice-and-emotion).
 
 **Tips for good voice cloning:**
 - Use a clean recording with minimal background noise

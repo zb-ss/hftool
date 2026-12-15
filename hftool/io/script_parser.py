@@ -8,7 +8,7 @@ import json
 import os
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
 
 # Caption-markup normalization (opt-in via parse_script(normalize=True)).
@@ -57,7 +57,7 @@ class ScriptSegment:
     end_ms: int
     text: str
     voice: Optional[str] = None
-    emotion: Optional[str] = None
+    emotion: Optional[Union[str, float]] = None
 
     @property
     def duration_ms(self) -> int:
@@ -131,7 +131,7 @@ class ScriptData:
                     entry["context"] = ctx
             if seg.voice:
                 entry["voice"] = seg.voice
-            if seg.emotion:
+            if seg.emotion is not None and seg.emotion != "":
                 entry["emotion"] = seg.emotion
             seg_list.append(entry)
 
@@ -173,6 +173,10 @@ class ScriptData:
                 if img:
                     entry["keyframe"] = img
             entry["text"] = seg.text
+            if seg.voice:
+                entry["voice"] = seg.voice
+            if seg.emotion is not None and seg.emotion != "":
+                entry["emotion"] = seg.emotion
             segments.append(entry)
 
         return json.dumps(segments, indent=2, ensure_ascii=False)
@@ -273,6 +277,23 @@ def parse_srt(path: str) -> ScriptData:
     return ScriptData(segments=segments, metadata={"source_format": "srt", "source_file": path})
 
 
+def _segment_id(value: Any, position: int) -> int:
+    """Segment id as a whole number; segment audio files are named by it (seg_001.wav)."""
+    if value is None:
+        return position
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    from hftool.utils.errors import HFToolError
+
+    raise HFToolError(
+        f"Segment {position}: 'id' must be a whole number, got {value!r}",
+        suggestion="Use numeric segment ids (1, 2, 3, ...) or leave 'id' out to number the segments in order.",
+        sanitize=False,
+    )
+
+
 def parse_json(path: str) -> ScriptData:
     """Parse a JSON voiceover script into ScriptData.
 
@@ -332,7 +353,7 @@ def parse_json(path: str) -> ScriptData:
 
     segments = []
     for i, entry in enumerate(raw_segments):
-        seg_id = entry.get("id", i + 1)
+        seg_id = _segment_id(entry.get("id", i + 1), i + 1)
         text = entry.get("text", "").strip()
 
         if not text:
@@ -457,7 +478,8 @@ def parse_editor_segments(raw: list) -> List[ScriptSegment]:
 
     Handles both human-readable timestamps (``"start": "1:05"``) and
     millisecond timestamps (``"start_ms": 65000``).  The ``context`` field
-    is ignored (it is a read-only annotation for the editor).
+    is ignored (it is a read-only annotation for the editor).  The optional
+    ``voice`` and ``emotion`` fields are kept per segment.
 
     Args:
         raw: List of dicts from parsed editor JSON.
@@ -483,6 +505,8 @@ def parse_editor_segments(raw: list) -> List[ScriptSegment]:
             start_ms=start_ms,
             end_ms=end_ms,
             text=text,
+            voice=entry.get("voice"),
+            emotion=entry.get("emotion"),
         ))
 
     return segments

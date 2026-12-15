@@ -62,7 +62,10 @@ Every run generates all segments again. They are saved as `seg_NNN.wav` in `voic
 
 ## Voices
 
-`--tts-model` takes `kokoro` (default), `phonon` or `chatterbox`. See [text-to-speech.md](text-to-speech.md).
+`--tts-model` takes a text-to-speech model from the catalog; `kokoro` (default), `phonon` and `chatterbox` are the
+usual choices (see [text-to-speech.md](text-to-speech.md)). The model is checked before any work starts. An unknown
+name stops the run with the list of supported models, and Ming TTS (`ming-tts-0.5b`) is rejected because it runs
+only in its isolated environment.
 
 ```bash
 hftool voiceover --script timing.srt --output narration.wav --voice am_michael
@@ -72,6 +75,38 @@ hftool voiceover --script timing.srt --output narration.wav \
 ```
 
 Defaults are `af_heart` for Kokoro and `Hadley` for Phonon.
+
+### Per-segment voice and emotion
+
+A JSON script can set `voice` and `emotion` on a segment. SRT has no such fields.
+
+```json
+{"id": 2, "start": "00:00:13.000", "end": "00:00:25.000", "text": "And here is the result!",
+ "voice": "am_michael", "emotion": "excited"}
+```
+
+`voice` replaces `--voice` (for Chatterbox: `--voice-ref`) for that segment. All voices are checked before any audio
+is generated. A voice the model cannot load, or a missing or unreadable reference file, stops the run and names
+the segment. For Kokoro and Phonon a script voice must be a plain name (letters, digits, `_` and `-`; Kokoro also
+accepts `,` to blend voices), never a path or file name.
+
+| Model | Segment `voice` | Segment `emotion` |
+|-------|-----------------|-------------------|
+| `kokoro` | Voice name, e.g. `am_michael` | Ignored, with one warning |
+| `phonon` | Voice name, e.g. `Everly` | Ignored, with one warning |
+| `chatterbox` | Path to a reference recording to clone | Sets `exaggeration` |
+| `bark`, `bark-small`, `mms-tts-eng` | Not supported (error) | Ignored, with one warning |
+
+Chatterbox has one expressiveness setting, so `emotion` sets how strongly a line is delivered, not which emotion.
+It takes a number from 0.0 to 1.0, or a name: `flat` 0.0, `calm` 0.25, `neutral` 0.4, `expressive` 0.6,
+`excited` 0.8, `dramatic` 1.0. Segments without `emotion` use `--exaggeration`. Any other value is ignored with a
+warning and the segment uses `--exaggeration`.
+
+A relative reference path is resolved from the directory hftool runs in. Inside a container, use a path under the
+mounted workspace. Each reference recording is processed once per run, however many segments use it, and a recording
+that cannot be read stops the run before any audio is generated.
+
+In the TUI these fields apply in From Script mode and in the script editor of Auto and Re-voice mode.
 
 ## Options
 

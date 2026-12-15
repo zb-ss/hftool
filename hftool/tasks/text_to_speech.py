@@ -9,8 +9,10 @@ import subprocess
 from typing import Any, Dict, Optional
 from hftool.tasks.base import BaseTask, TextInputMixin, consume_seed
 from hftool.io.output_handler import save_audio
-from hftool.utils.errors import HFToolError
+from hftool.utils.errors import HFToolError, sanitize_path
 
+# Short text synthesised to resolve a Phonon voice name before a run.
+_VOICE_PROBE_TEXT = "Test."
 
 # Matches the Ming repo name only on name boundaries: the repo id, the catalog key, or a
 # models-dir / hub-cache directory ("org--Ming-3.0-tts-0.5B"), never e.g. "charming-tts".
@@ -65,6 +67,12 @@ class TextToSpeechTask(TextInputMixin, BaseTask):
             "sample_rate": 16000,
         },
     }
+
+    # How each typed runner reads a voice: "name" is a voice name passed as ``voice``,
+    # "reference" is a reference-audio path passed as ``voice_ref``. Types not listed take no voice.
+    VOICE_KINDS: Dict[str, str] = {"kokoro": "name", "phonon": "name", "ming": "name", "chatterbox": "reference"}
+    # Inference kwarg that sets expressiveness on a 0.0-1.0 scale, for the types that have one.
+    EMOTION_PARAMS: Dict[str, str] = {"chatterbox": "exaggeration"}
 
     def __init__(self, device: str = "auto", dtype: Optional[str] = None):
         super().__init__(device, dtype)
@@ -375,6 +383,94 @@ class TextToSpeechTask(TextInputMixin, BaseTask):
             "components": self._run_seedless_components,
         }
 
+    @staticmethod
+    def _pipeline_type(pipeline: Any) -> str:
+        """Pipeline ``type`` key, or "" for pipelines that are not dicts."""
+        return pipeline.get("type", "") if isinstance(pipeline, dict) else ""
+
+    def voice_kind(self, pipeline: Any) -> str:
+        """How the loaded model reads a voice: "name", "reference" or "none"."""
+        return self.VOICE_KINDS.get(self._pipeline_type(pipeline), "none")
+
+    def emotion_param(self, pipeline: Any) -> Optional[str]:
+        """Inference kwarg that sets expressiveness (0.0-1.0), or None when the model has none."""
+        return self.EMOTION_PARAMS.get(self._pipeline_type(pipeline))
+
+    def check_voice(self, pipeline: Any, voice: str) -> None:
+        """Raise HFToolError when the loaded model cannot use ``voice``.
+
+        Does nothing for model types without a checker.
+        """
+        checkers = {
+            "kokoro": self._check_kokoro_voice,
+            "phonon": self._check_phonon_voice,
+            "chatterbox": self._check_chatterbox_voice,
+        }
+        checker = checkers.get(self._pipeline_type(pipeline))
+        if checker is not None:
+            checker(pipeline, voice)
+
+    @staticmethod
+    def _check_kokoro_voice(pipeline: Dict[str, Any], voice: str) -> None:
+        loader = getattr(pipeline["pipeline"], "load_voice", None)
+        if loader is None:
+            return  # Older runtime without a lookup: fail open.
+        try:
+            # Resolves and caches the voice pack exactly as inference will.
+            loader(voice)
+        except Exception as exc:  # upstream error types vary; re-raised as HFToolError
+            raise HFToolError(
+                f"Kokoro voice '{voice}' could not be loaded",
+                suggestion="Check the voice name against the Kokoro voice list.",
+                original_error=exc,
+            ) from exc
+
+    @staticmethod
+    def _check_phonon_voice(pipeline: Dict[str, Any], voice: str) -> None:
+        # The ptts runtime resolves names itself (case-insensitive, downloaded from its voice
+        # catalog on first use) and offers no lookup, so synthesise one short probe to resolve it.
+        try:
+            pipeline["model"].synth(_VOICE_PROBE_TEXT, voice=voice)
+        except Exception as exc:  # upstream error types vary; re-raised as HFToolError
+            raise HFToolError(
+                f"Phonon voice '{voice}' could not be loaded",
+                suggestion="Check the voice name against the Phonon voice catalog.",
+                original_error=exc,
+            ) from exc
+
+    def _check_chatterbox_voice(self, pipeline: Dict[str, Any], voice: str) -> None:
+        if not os.path.isfile(voice):
+            raise HFToolError(
+                f"Reference audio not found: {sanitize_path(voice)}",
+                suggestion="Give the path of an existing audio file (WAV, MP3, FLAC or OGG).",
+                sanitize=False,  # sanitize_path already handled the path; the generic pass mangles relative ones
+            )
+        model = pipeline["model"]
+        prepare = getattr(model, "prepare_conditionals", None)
+        conds_by_ref = self._chatterbox_conds(pipeline)
+        if prepare is None or voice in conds_by_ref:
+            return  # Older runtime without the helper, or already processed: nothing to check.
+        active_conds = getattr(model, "conds", None)
+        try:
+            # Processes the recording exactly as generation would, and keeps the result for it.
+            prepare(voice)
+            conds_by_ref[voice] = model.conds
+        except Exception as exc:  # decoder error types vary; re-raised as HFToolError
+            raise HFToolError(
+                f"Reference audio could not be read: {sanitize_path(voice)}",
+                suggestion="Give an audio file that is not empty or corrupt (WAV, MP3, FLAC or OGG).",
+                original_error=exc,
+                sanitize=False,
+            ) from exc
+        finally:
+            model.conds = active_conds  # Upstream keeps the last reference active on the model.
+
+    @staticmethod
+    def _chatterbox_conds(pipeline: Dict[str, Any]) -> Dict[Optional[str], Any]:
+        """Per-reference conditioning cache; ``None`` holds the model's built-in voice."""
+        model = pipeline["model"]
+        return pipeline.setdefault("conds_by_ref", {None: getattr(model, "conds", None)})
+
     def _run_seedless_components(self, pipeline: Dict[str, Any], text: str, **kwargs) -> Any:
         """Run a components pipeline, which takes no seed."""
         consume_seed(kwargs)
@@ -497,15 +593,28 @@ class TextToSpeechTask(TextInputMixin, BaseTask):
             "temperature": temperature,
         }
 
-        if voice_ref:
-            generate_kwargs["audio_prompt_path"] = voice_ref
-
-        wav = model.generate(text, **generate_kwargs)
+        wav = self._generate_chatterbox(pipeline, text, voice_ref, generate_kwargs)
 
         # wav is a torch tensor of shape [1, samples]
         audio = wav.cpu().numpy()
 
         return {"audio": audio, "sampling_rate": model.sr}
+
+    def _generate_chatterbox(self, pipeline: Dict[str, Any], text: str, voice_ref: Optional[str],
+                             generate_kwargs: Dict[str, Any]) -> Any:
+        """Generate with the conditioning of ``voice_ref``, processing each reference once.
+
+        Upstream keeps the last reference's conditioning on the model, so without this a call that
+        gives no reference would speak in the previous call's voice.
+        """
+        model = pipeline["model"]
+        conds_by_ref = self._chatterbox_conds(pipeline)
+        if voice_ref in conds_by_ref:
+            model.conds = conds_by_ref[voice_ref]
+            return model.generate(text, **generate_kwargs)
+        wav = model.generate(text, audio_prompt_path=voice_ref, **generate_kwargs)
+        conds_by_ref[voice_ref] = model.conds
+        return wav
 
     def _run_components(self, components: Dict[str, Any], text: str, **kwargs) -> Dict[str, Any]:
         """Run inference with component-based model."""
