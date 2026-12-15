@@ -373,3 +373,59 @@ class TestNormalizeCaptionText:
             assert data.segments[1].text == "Click the Start button"
         finally:
             os.unlink(path)
+
+
+class TestEditorVoiceEmotion:
+    def test_round_trip_keeps_voice_and_emotion(self):
+        from hftool.io.script_parser import ScriptData, ScriptSegment, parse_editor_segments
+
+        data = ScriptData(segments=[
+            ScriptSegment(id=1, start_ms=0, end_ms=2000, text="Hi", voice="af_heart", emotion="calm"),
+        ])
+        parsed = parse_editor_segments(json.loads(data.to_editor_json()))
+        assert parsed[0].voice == "af_heart"
+        assert parsed[0].emotion == "calm"
+
+    def test_entries_without_fields_parse_as_none(self):
+        from hftool.io.script_parser import parse_editor_segments
+
+        parsed = parse_editor_segments([{"start": "0:00", "end": "0:02", "text": "Hi"}])
+        assert parsed[0].voice is None
+        assert parsed[0].emotion is None
+
+    def test_editor_json_omits_unset_fields(self):
+        from hftool.io.script_parser import ScriptData, ScriptSegment
+
+        data = ScriptData(segments=[ScriptSegment(id=1, start_ms=0, end_ms=2000, text="Hi")])
+        entry = json.loads(data.to_editor_json())[0]
+        assert "voice" not in entry
+        assert "emotion" not in entry
+
+
+class TestJsonSegmentIds:
+    """Segment audio files are named by id, so ids must be whole numbers."""
+
+    def _parse(self, tmp_path, segments):
+        from hftool.io.script_parser import parse_json
+
+        path = tmp_path / "script.json"
+        path.write_text(json.dumps({"segments": segments}), encoding="utf-8")
+        return parse_json(str(path))
+
+    def test_numeric_string_id_becomes_int(self, tmp_path):
+        result = self._parse(tmp_path, [{"id": "7", "start": "0:01", "end": "0:02", "text": "Hi"}])
+        assert result.segments[0].id == 7
+
+    def test_missing_or_null_id_uses_position(self, tmp_path):
+        result = self._parse(
+            tmp_path,
+            [{"start": "0:01", "end": "0:02", "text": "Hi"}, {"id": None, "start": "0:03", "end": "0:04", "text": "Yo"}],
+        )
+        assert [segment.id for segment in result.segments] == [1, 2]
+
+    @pytest.mark.parametrize("bad_id", ["intro", 1.5, True, -1, [1]])
+    def test_non_numeric_id_is_rejected(self, tmp_path, bad_id):
+        from hftool.utils.errors import HFToolError
+
+        with pytest.raises(HFToolError, match="Segment 1: 'id' must be a whole number"):
+            self._parse(tmp_path, [{"id": bad_id, "start": "0:01", "end": "0:02", "text": "Hi"}])

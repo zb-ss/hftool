@@ -3,6 +3,10 @@
 import subprocess
 import sys
 
+from click.testing import CliRunner
+
+from hftool.cli.commands.voiceover import voiceover_command
+
 
 
 class TestVoiceoverCLI:
@@ -72,3 +76,49 @@ class TestVoiceoverCLI:
         import re
         from hftool import __version__
         assert re.match(r"^\d+\.\d+\.\d+", __version__), __version__
+
+
+class TestVoiceoverTTSModelValidation:
+    """--tts-model is validated before any pipeline step starts."""
+
+    def _invoke(self, monkeypatch, args):
+        from hftool.tasks.voiceover import VoiceoverTask
+
+        calls = []
+        monkeypatch.setattr("hftool.cli.commands.setup.ensure_pytorch_ready", lambda: True)
+        monkeypatch.setattr(VoiceoverTask, "_load_vlm", lambda self: calls.append("vlm"))
+        monkeypatch.setattr(VoiceoverTask, "_extract_audio", lambda self, *a: calls.append("audio"))
+        result = CliRunner().invoke(voiceover_command, args)
+        return result, calls
+
+    def test_auto_rejects_isolated_model(self, monkeypatch):
+        result, calls = self._invoke(
+            monkeypatch,
+            ["--auto", "--video", "demo.mp4", "--output", "out.mp4", "--tts-model", "ming-tts-0.5b"],
+        )
+        assert result.exit_code == 1
+        assert "ming-tts-0.5b" in result.output
+        assert "isolated environment" in result.output
+        assert "kokoro" in result.output
+        assert calls == []
+
+    def test_script_rejects_unknown_model(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("HFTOOL_CONFIG", str(tmp_path))
+        result, calls = self._invoke(
+            monkeypatch,
+            ["--script", "s.srt", "--output", "out.wav", "--tts-model", "some-org/some-tts"],
+        )
+        assert result.exit_code == 1
+        assert "Unknown TTS model 'some-org/some-tts'" in result.output
+        assert "kokoro" in result.output
+        assert "Suggestion:" in result.output and "register" in result.output
+        assert calls == []
+
+    def test_revoice_rejects_isolated_model(self, monkeypatch):
+        result, calls = self._invoke(
+            monkeypatch,
+            ["--revoice", "--video", "demo.mp4", "--output", "out.mp4", "--tts-model", "ming-tts-0.5b"],
+        )
+        assert result.exit_code == 1
+        assert "isolated environment" in result.output
+        assert calls == []

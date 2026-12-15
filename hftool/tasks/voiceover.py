@@ -7,16 +7,99 @@ and optional video muxing. Supports three entry points:
   B. Re-voice: video → extract audio → ASR → script → TTS → merge
   C. Manual script: script file → TTS → merge (original, unchanged)
 
-Supports Kokoro and Chatterbox TTS models.
+Supports every catalog TTS model that loads in-process (Kokoro, Chatterbox, Phonon, Bark, MMS-TTS).
+Models that run only in an isolated environment (Ming) are rejected up front.
 """
 
 import os
+import re
 import subprocess
 import time
-from typing import List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from hftool.io.script_parser import ScriptData, ScriptSegment, parse_script
 from hftool.io.audio_mixer import SegmentAudio, merge_segments, merge_with_video
+from rich.markup import escape
+
+if TYPE_CHECKING:
+    from hftool.core.models import ModelInfo
+
+# Chatterbox has one expressiveness setting (exaggeration), so a script "emotion"
+# selects its intensity. docs/voiceover.md documents these names.
+EMOTION_LEVELS: Dict[str, float] = {
+    "flat": 0.0,
+    "calm": 0.25,
+    "neutral": 0.4,
+    "expressive": 0.6,
+    "excited": 0.8,
+    "dramatic": 1.0,
+}
+
+
+# A script-supplied voice for a model that takes voice names. Letters, digits, "_" and "-" make a name;
+# "," keeps Kokoro voice blends ("af_heart,am_adam"). Kokoro loads a value that ends in ".pt" or contains
+# a path as a file with torch.load, so separators, dots and "~" must never get through.
+_VOICE_NAME_RE = re.compile(r"[A-Za-z0-9_,-]+")
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def printable(value: Any) -> str:
+    """``str(value)`` with control characters shown as ``\\xNN`` escapes, for logs and error messages."""
+    return _CONTROL_CHARS_RE.sub(lambda match: f"\\x{ord(match.group()):02x}", str(value))
+
+
+def _unit_interval(value: float) -> Optional[float]:
+    return float(value) if 0.0 <= value <= 1.0 else None
+
+
+def emotion_level(emotion: Any) -> Optional[float]:
+    """Map a script ``emotion`` (a name or a number from 0.0 to 1.0) to an intensity, or None."""
+    if emotion is None or isinstance(emotion, bool):
+        return None
+    if isinstance(emotion, (int, float)):
+        return _unit_interval(emotion)
+    if not isinstance(emotion, str):
+        return None
+    name = emotion.strip().lower()
+    if name in EMOTION_LEVELS:
+        return EMOTION_LEVELS[name]
+    try:
+        return _unit_interval(float(name))
+    except ValueError:
+        return None
+
+
+def resolve_voiceover_tts_model(tts_model: str) -> Tuple[str, "ModelInfo"]:
+    """Return the catalog key and entry of a TTS model the voiceover pipeline can load.
+
+    Accepts a catalog key, alias or repo id. Voiceover loads its TTS model in-process,
+    so a model that runs only in an isolated environment is rejected.
+    """
+    from hftool.core.models import get_model_key, get_models_for_task
+    from hftool.utils.errors import HFToolError
+
+    models = get_models_for_task("text-to-speech")
+    supported = ", ".join(key for key, info in models.items() if not info.environment)
+    keys_by_lower_name = {name.lower(): name for name in models}
+    try:
+        key = get_model_key("text-to-speech", keys_by_lower_name.get(tts_model.lower(), tts_model))
+    except ValueError:
+        raise HFToolError(
+            f"Unknown TTS model '{printable(tts_model)}' for voiceover. Supported models: {supported}.",
+            suggestion="List text-to-speech models with: hftool models -t text-to-speech. To use another Hub "
+            "model, register it as a text-to-speech model first (in the TUI, press f to find it and i to "
+            "install it for the text-to-speech task), then pass its repository id to --tts-model.",
+            sanitize=False,  # a repository id is not a path; the generic pass would drop its '/'
+        ) from None
+    info = models[key]
+    if info.environment:
+        raise HFToolError(
+            f"TTS model '{key}' runs only in its isolated environment, and voiceover loads its TTS "
+            f"model in-process. Supported models: {supported}.",
+            suggestion=f"Choose a supported model with --tts-model, or use '{key}' for single lines: "
+            f"hftool -t tts -m {key}",
+        )
+    return key, info
 
 
 class VoiceoverTask:
@@ -87,57 +170,38 @@ class VoiceoverTask:
         else:
             print(message)
 
-    def _resolve_tts_model(self, tts_model: str) -> str:
-        """Resolve TTS model short name to repo_id."""
-        from hftool.core.models import MODEL_REGISTRY
-
-        tts_models = MODEL_REGISTRY.get("text-to-speech", {})
-
-        # Direct match on short name
-        if tts_model in tts_models:
-            return tts_models[tts_model].repo_id
-
-        # Check if it's already a repo_id
-        for info in tts_models.values():
-            if info.repo_id == tts_model:
-                return tts_model
-
-        # Default to what was given (let TTS task handle errors)
-        return tts_model
+    def validate_tts_model(self) -> Tuple[str, "ModelInfo"]:
+        """Resolve ``tts_model`` against the catalog; fails before any pipeline work starts."""
+        return resolve_voiceover_tts_model(self.tts_model)
 
     def _load_tts(self) -> None:
         """Load the TTS task and model, downloading if needed."""
         from hftool.tasks.text_to_speech import TextToSpeechTask
         from hftool.core.download import ensure_model_available
-        from hftool.core.models import MODEL_REGISTRY
 
+        _, model_info = self.validate_tts_model()
         self._tts_task = TextToSpeechTask(device=self.device, dtype=self.dtype)
 
-        model_id = self._resolve_tts_model(self.tts_model)
-
         # Auto-install pip dependencies and download model if needed
-        tts_models = MODEL_REGISTRY.get("text-to-speech", {})
-        model_info = tts_models.get(self.tts_model)
-        if model_info:
-            self._log(f"  Ensuring TTS model: {model_info.name} ({model_info.size_str})...")
-            model_path = ensure_model_available(
-                repo_id=model_id,
-                size_gb=model_info.size_gb,
-                task_name="text-to-speech",
-                model_name=model_info.name,
-                # Ask by default like every other task; HFTOOL_AUTO_DOWNLOAD or auto_download = true opts in.
-                auto_download=False,
-                pip_dependencies=model_info.pip_dependencies,
-                gated=model_info.gated,
-                revision=model_info.revision,
-                ignore_patterns=model_info.ignore_patterns,
-            )
-            # Load the pinned local snapshot, as `hftool run` does.
-            model_id = str(model_path)
-            # A voice the user did not choose comes from the model's catalog defaults,
-            # so each TTS model gets a voice it actually has.
-            if not self.voice:
-                self.voice = model_info.inference_defaults.get("voice")
+        self._log(f"  Ensuring TTS model: {model_info.name} ({model_info.size_str})...")
+        model_path = ensure_model_available(
+            repo_id=model_info.repo_id,
+            size_gb=model_info.size_gb,
+            task_name="text-to-speech",
+            model_name=model_info.name,
+            # Ask by default like every other task; HFTOOL_AUTO_DOWNLOAD or auto_download = true opts in.
+            auto_download=False,
+            pip_dependencies=model_info.pip_dependencies,
+            gated=model_info.gated,
+            revision=model_info.revision,
+            ignore_patterns=model_info.ignore_patterns,
+        )
+        # Load the pinned local snapshot, as `hftool run` does.
+        model_id = str(model_path)
+        # A voice the user did not choose comes from the model's catalog defaults,
+        # so each TTS model gets a voice it actually has.
+        if not self.voice:
+            self.voice = model_info.inference_defaults.get("voice")
 
         load_kwargs = {}
         if self.voice_ref:
@@ -156,6 +220,112 @@ class VoiceoverTask:
         output_dir = os.path.dirname(os.path.abspath(output_path))
         return os.path.join(output_dir, "voiceover_segments")
 
+    def _segment_infer_kwargs(self, segment: ScriptSegment) -> Dict[str, Any]:
+        """Inference kwargs for one segment: its own voice and emotion, else the run-wide options."""
+        pipeline = self._tts_task._pipeline
+        kind = self._tts_task.voice_kind(pipeline)
+        infer_kwargs: Dict[str, Any] = {}
+        if kind == "name":
+            voice = segment.voice or self.voice
+            if voice:
+                infer_kwargs["voice"] = voice
+        elif kind == "reference":
+            voice_ref = segment.voice or self.voice_ref
+            if voice_ref:
+                infer_kwargs["voice_ref"] = voice_ref
+        param = self._tts_task.emotion_param(pipeline)
+        if param:
+            level = emotion_level(segment.emotion)
+            infer_kwargs[param] = self.exaggeration if level is None else level
+        return infer_kwargs
+
+    def _check_voices(self, script: ScriptData) -> None:
+        """Check every voice the run will use, before any audio is generated."""
+        from hftool.utils.errors import HFToolError
+
+        for seg in script.segments:
+            if seg.voice is not None and not isinstance(seg.voice, str):
+                raise HFToolError(f"Segment {printable(seg.id)}: 'voice' must be a string")
+
+        pipeline = self._tts_task._pipeline
+        kind = self._tts_task.voice_kind(pipeline)
+        if kind == "none":
+            if self.voice:
+                raise HFToolError(
+                    f"--voice: TTS model '{self.tts_model}' has no selectable voices.",
+                    suggestion="Remove --voice, or choose a TTS model that has voices.",
+                )
+            for seg in script.segments:
+                if seg.voice:
+                    raise HFToolError(
+                        f"Segment {printable(seg.id)}: TTS model '{self.tts_model}' has no selectable voices.",
+                        suggestion="Remove the segment's 'voice' field, or choose a TTS model that has voices.",
+                    )
+            return
+
+        voices: List[Tuple[str, str]] = []
+        if kind == "reference" and self.voice_ref:
+            voices.append(("--voice-ref", self.voice_ref))
+        elif kind == "name" and self.voice:
+            # The run-wide --voice is typed by the user, who may legitimately name a voice file, so it is
+            # not restricted to voice names. Only script-supplied voices are untrusted (see below).
+            voices.append(("--voice", self.voice))
+        for seg in script.segments:
+            if not seg.voice:
+                continue
+            if kind == "name":
+                self._require_voice_name(seg)
+            voices.append((f"Segment {printable(seg.id)}", seg.voice))
+
+        checked = set()
+        for source, voice in voices:
+            if voice in checked:
+                continue
+            checked.add(voice)
+            try:
+                self._tts_task.check_voice(pipeline, voice)
+            except HFToolError as exc:
+                raise HFToolError(
+                    printable(f"{source}: {exc.message}"),
+                    suggestion=exc.suggestion,
+                    original_error=exc.original_error,
+                    sanitize=False,  # exc.message is already sanitised; a second pass would mangle paths
+                ) from exc
+
+    @staticmethod
+    def _require_voice_name(segment: ScriptSegment) -> None:
+        """Reject a script voice that is not a plain voice name before it reaches the TTS handler."""
+        from hftool.utils.errors import HFToolError, sanitize_path
+
+        if not _VOICE_NAME_RE.fullmatch(segment.voice):
+            raise HFToolError(
+                f"Segment {printable(segment.id)}: voice '{printable(sanitize_path(segment.voice))}' "
+                "is not a valid voice name.",
+                suggestion="Use a voice name made of letters, digits, '_' and '-' (',' blends Kokoro voices). "
+                "Paths and file names are not accepted in a script.",
+                sanitize=False,  # the generic pass would merge path segments into a different name
+            )
+
+    def _warn_about_emotions(self, script: ScriptData) -> None:
+        """Warn once per run about script emotions the TTS model cannot honour."""
+        emotions = [seg.emotion for seg in script.segments if seg.emotion is not None and seg.emotion != ""]
+        if not emotions:
+            return
+        if self._tts_task.emotion_param(self._tts_task._pipeline) is None:
+            self._log(
+                f"[yellow]Warning:[/yellow] TTS model '{self.tts_model}' has no emotion control; "
+                f"'emotion' is ignored for {len(emotions)} segment(s)."
+            )
+            return
+        unknown = sorted({escape(printable(value)) for value in emotions if emotion_level(value) is None})
+        if unknown:
+            names = ", ".join(EMOTION_LEVELS)
+            self._log(
+                f"[yellow]Warning:[/yellow] Unrecognised emotion value(s): {', '.join(unknown)}. "
+                f"Those segments use exaggeration {self.exaggeration}. "
+                f"Use a number from 0.0 to 1.0 or one of: {names}."
+            )
+
     def _generate_segment(
         self,
         segment: ScriptSegment,
@@ -169,21 +339,13 @@ class VoiceoverTask:
             Duration of generated audio in seconds
         """
         self._log(
-            f"  [{index}/{total}] Seg {segment.id} @ {segment.start_ms / 1000:.0f}s"
+            f"  [{index}/{total}] Seg {escape(printable(segment.id))} @ {segment.start_ms / 1000:.0f}s"
         )
 
         t0 = time.time()
 
-        infer_kwargs = {}
-        if self.voice:
-            infer_kwargs["voice"] = self.voice
-        if self.voice_ref:
-            infer_kwargs["voice_ref"] = self.voice_ref
-        if "chatterbox" in self.tts_model.lower():
-            infer_kwargs["exaggeration"] = self.exaggeration
-
         result = self._tts_task.run_inference(
-            self._tts_task._pipeline, segment.text, **infer_kwargs
+            self._tts_task._pipeline, segment.text, **self._segment_infer_kwargs(segment)
         )
 
         self._tts_task.save_output(result, seg_path)
@@ -350,6 +512,8 @@ class VoiceoverTask:
         # Load TTS model
         self._log("[bold]Loading TTS model...[/bold]")
         self._load_tts()
+        self._check_voices(script)
+        self._warn_about_emotions(script)
 
         # Generate TTS segments
         self._log("[bold]Generating TTS audio...[/bold]")
@@ -452,6 +616,8 @@ class VoiceoverTask:
         Returns:
             Path to the output file
         """
+        self.validate_tts_model()
+
         self._log("[bold]Step 1:[/bold] Parsing script...")
         script = parse_script(script_path, normalize=normalize_script)
         self._log(f"  Loaded {len(script.segments)} segments ({script.total_duration_s:.0f}s total)")
@@ -482,6 +648,8 @@ class VoiceoverTask:
         Returns:
             Path to the output file
         """
+        self.validate_tts_model()
+
         from hftool.utils.errors import HFToolError
         from hftool.utils.deps import check_ffmpeg
         from hftool.io.scene_detector import detect_scenes, extract_keyframes
@@ -578,6 +746,8 @@ class VoiceoverTask:
         Returns:
             Path to the output file
         """
+        self.validate_tts_model()
+
         from hftool.utils.errors import HFToolError
         from hftool.utils.deps import check_ffmpeg
         from hftool.io.script_review import review_script

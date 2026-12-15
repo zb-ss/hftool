@@ -491,6 +491,18 @@ class VoiceoverScreen(VlmSelectorMixin, ScriptEditorMixin, Screen):
     # Form validation → worker launch
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _tts_model_error(tts_model: str) -> Optional[str]:
+        """Return why a TTS model cannot be used for voiceover, or None when it can."""
+        from hftool.tasks.voiceover import resolve_voiceover_tts_model
+        from hftool.utils.errors import HFToolError
+
+        try:
+            resolve_voiceover_tts_model(tts_model)
+        except HFToolError as exc:
+            return str(exc)
+        return None
+
     def _start_voiceover(self) -> None:
         """Validate inputs and launch voiceover in a worker thread."""
         mode_set = self.query_one("#mode-select", RadioSet)
@@ -529,6 +541,10 @@ class VoiceoverScreen(VlmSelectorMixin, ScriptEditorMixin, Screen):
             return
         if not output_path:
             self.notify("Output path is required", severity="error")
+            return
+        tts_error = self._tts_model_error(str(tts_model))
+        if tts_error:
+            self.notify(tts_error, severity="error")
             return
 
         # Reset state from any previous run

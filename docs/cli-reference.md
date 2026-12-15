@@ -148,10 +148,10 @@ See the [voiceover guide](voiceover.md). Pick one of `--auto`, `--revoice` or `-
 | `-s, --script` | SRT or JSON script file |
 | `-v, --video` | Input video |
 | `-o, --output` | Output file (required): `.mp4` with video, `.wav` without |
-| `--tts-model` | `kokoro` (default), `phonon`, `chatterbox` |
-| `--voice` | Voice name (default: the model's voice) |
+| `--tts-model` | `kokoro` (default), `phonon`, `chatterbox`; checked against the catalog (not `ming-tts-0.5b`) |
+| `--voice` | Voice name (default: the model's voice); a script segment's `voice` overrides it |
 | `--voice-ref` | Reference audio for cloning (Chatterbox) |
-| `--exaggeration` | Chatterbox emotion control (default 0.4) |
+| `--exaggeration` | Chatterbox emotion control (default 0.4); a script segment's `emotion` overrides it |
 | `--keep-audio` | Duck the original audio instead of removing it |
 | `--normalize-script` | Strip caption markup before TTS |
 | `--fit-narration` | Prevent overlap and extend the video tail to fit speech |
