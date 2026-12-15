@@ -7,14 +7,15 @@
 ## Start
 
 ```bash
-hftool tui              # in Docker (default)
+hftool tui              # native on Apple Silicon, Docker elsewhere
 hftool tui --gpu 1      # one GPU; also: auto, all, 0,1
 hftool tui --native     # without Docker, using the local Python environment
 ```
 
 In Docker mode, hftool gets the image if it is missing and starts the TUI inside it (see [docker.md](docker.md)).
-Without `--gpu`, the container sees all discrete GPUs. With a native install (NVIDIA, Apple Silicon or CPU; see
-[installation.md](installation.md)), use `hftool tui --native`.
+Without `--gpu`, the container sees all discrete GPUs. On Apple Silicon, once the local TUI dependencies
+are installed, `hftool tui` starts natively whether Docker is available or not. To run natively on other
+platforms, use `hftool tui --native`. See [Installation](installation.md) for the local dependencies.
 
 ## Home
 
