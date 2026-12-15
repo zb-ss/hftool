@@ -209,7 +209,7 @@ def get_hf_token() -> Optional[str]:
     Checks in order:
     1. HF_TOKEN environment variable
     2. HUGGINGFACE_TOKEN environment variable
-    3. huggingface_hub cached token (from `huggingface-cli login`)
+    3. huggingface_hub cached token (from `hf auth login`)
 
     Returns:
         Token string or None if not found
@@ -293,7 +293,7 @@ def _gated_access_error(repo_id: str) -> RuntimeError:
         f"To fix this:\n"
         f"  1. Visit https://huggingface.co/{repo_id} and accept the license terms\n"
         f"  2. Create an access token at https://huggingface.co/settings/tokens\n"
-        f"  3. Run: huggingface-cli login\n"
+        f"  3. Run: hf auth login\n"
         f"     Or set: export HF_TOKEN=your_token_here\n"
     )
 
@@ -355,7 +355,7 @@ def download_model(
 
     Authentication:
         For gated models (requiring license acceptance), set HF_TOKEN environment
-        variable or run `huggingface-cli login` first.
+        variable or run `hf auth login` first.
     """
     try:
         from huggingface_hub import snapshot_download
@@ -862,7 +862,7 @@ def download_model_file_with_progress(
         if any(code in error_text for code in ("401", "403", "gated", "forbidden")):
             raise RuntimeError(
                 f"Access denied to profile file {repo_id}/{filename}. "
-                "Accept its license and authenticate with huggingface-cli login."
+                "Accept its license and authenticate with `hf auth login` or set `HF_TOKEN`."
             ) from error
         raise
     resolved_path = Path(downloaded_path)
@@ -1068,7 +1068,7 @@ def prompt_download(
             click.echo("")
             click.echo("  This model requires:")
             click.echo(f"    1. Accept license at: https://huggingface.co/{repo_id}")
-            click.echo("    2. Login with: huggingface-cli login")
+            click.echo("    2. Login with: hf auth login")
             click.echo("       Or set: export HF_TOKEN=your_token_here")
             click.echo("")
 
@@ -1076,7 +1076,7 @@ def prompt_download(
                 click.echo("")
                 click.echo("To authenticate:")
                 click.echo("  1. Create a token at https://huggingface.co/settings/tokens")
-                click.echo("  2. Run: huggingface-cli login")
+                click.echo("  2. Run: hf auth login")
                 click.echo(f"  3. Then retry: hftool download -t {task_name}")
                 return None
 
@@ -1161,7 +1161,7 @@ def ensure_model_available(
         token = get_hf_token()
         if not token:
             click.echo(click.style("Warning: Gated model requires HuggingFace authentication.", fg="yellow"))
-            click.echo("  Run: huggingface-cli login")
+            click.echo("  Run: hf auth login")
             click.echo("  Or set: export HF_TOKEN=your_token_here")
             click.echo(f"  Accept license at: https://huggingface.co/{repo_id}")
             click.echo("")
@@ -1201,7 +1201,7 @@ def ensure_model_available(
             click.echo("")
             click.echo("For gated models, also ensure you have:")
             click.echo(f"  - Accepted the license at https://huggingface.co/{repo_id}")
-            click.echo("  - Run: huggingface-cli login")
+            click.echo("  - Run: hf auth login")
         click.echo("")
         sys.exit(1)
 

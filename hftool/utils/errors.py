@@ -137,7 +137,7 @@ ERROR_PATTERNS: List[Tuple[str, str, str]] = [
     (
         r"401|403|Unauthorized|Forbidden",
         "Access denied to HuggingFace model",
-        "Check if model requires authentication: huggingface-cli login"
+        "Check if model requires authentication: hf auth login (or set HF_TOKEN)"
     ),
     (
         r"404|Not Found",

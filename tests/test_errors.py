@@ -171,3 +171,22 @@ class TestSecurityFixes:
         assert len(sanitized) > 0
         # The sanitize function should at least try to extract basename
         assert "file.txt" in sanitized or sanitized == test_path
+
+
+class TestAuthHints:
+    """Tests for Hugging Face authentication hints in error messages."""
+
+    def test_auth_error_suggestion_uses_hf_auth_login(self):
+        hf_error = handle_exception(RuntimeError("401 Client Error: Unauthorized"))
+        assert hf_error.suggestion is not None
+        assert "hf auth login" in hf_error.suggestion
+        assert "huggingface-cli" not in hf_error.suggestion
+
+    def test_gated_access_error_uses_hf_auth_login(self):
+        from hftool.core.download import _gated_access_error
+
+        err = _gated_access_error("org/gated-model")
+        msg = str(err)
+        assert "hf auth login" in msg
+        assert "HF_TOKEN" in msg
+        assert "huggingface-cli" not in msg
