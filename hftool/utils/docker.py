@@ -999,7 +999,8 @@ def get_docker_run_command(
 
     # Pass through HuggingFace Hub settings (from ~/.hftool/.env or environment)
     hf_passthrough_vars = [
-        "HF_HUB_ENABLE_HF_TRANSFER",  # Disable xet downloads if set to 0
+        "HF_XET_HIGH_PERFORMANCE",
+        "HF_HUB_ENABLE_HF_TRANSFER",  # Legacy; kept for compatibility with older huggingface_hub
         "HF_HUB_DISABLE_PROGRESS_BARS",
         "HF_HUB_DISABLE_SYMLINKS_WARNING",
         "HF_HUB_OFFLINE",
@@ -1009,6 +1010,9 @@ def get_docker_run_command(
         value = os.environ.get(var)
         if value:
             cmd.extend(["-e", f"{var}={value}"])
+    for key, value in sorted(os.environ.items()):
+        if key.startswith("HF_XET_") and key not in hf_passthrough_vars and key != "HF_XET_CACHE" and value:
+            cmd.extend(["-e", f"{key}={value}"])
 
     # Pass through API keys for cloud VLM providers (voiceover pipeline)
     for api_var in ("OPENAI_API_KEY", "GOOGLE_API_KEY"):
