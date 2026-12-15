@@ -57,8 +57,8 @@ hftool voiceover --script timing.srt --video input.mp4 --output final.mp4
 hftool voiceover --script timing.srt --video input.mp4 --output final.mp4 --keep-audio
 ```
 
-Every run generates all segments again. They are saved as `seg_NNN.wav` in `voiceover_segments` next to the output
-(`--segments-dir` changes it).
+Segments are saved as `seg_NNN.wav` in `voiceover_segments` next to the output (`--segments-dir` changes it). A later
+run [reuses the ones that did not change](#reusing-segments).
 
 ## Voices
 
@@ -85,10 +85,10 @@ A JSON script can set `voice` and `emotion` on a segment. SRT has no such fields
  "voice": "am_michael", "emotion": "excited"}
 ```
 
-`voice` replaces `--voice` (for Chatterbox: `--voice-ref`) for that segment. All voices are checked before any audio
-is generated. A voice the model cannot load, or a missing or unreadable reference file, stops the run and names
-the segment. For Kokoro and Phonon a script voice must be a plain name (letters, digits, `_` and `-`; Kokoro also
-accepts `,` to blend voices), never a path or file name.
+`voice` replaces `--voice` (for Chatterbox: `--voice-ref`) for that segment. The voices of the segments that will be
+generated are checked before any audio is generated. A voice the model cannot load, or a missing or unreadable
+reference file, stops the run and names the segment. For Kokoro and Phonon a script voice must be a plain name
+(letters, digits, `_` and `-`; Kokoro also accepts `,` to blend voices), never a path or file name.
 
 | Model | Segment `voice` | Segment `emotion` |
 |-------|-----------------|-------------------|
@@ -108,10 +108,43 @@ that cannot be read stops the run before any audio is generated.
 
 In the TUI these fields apply in From Script mode and in the script editor of Auto and Re-voice mode.
 
+## Reusing segments
+
+A run generates only the segments that changed. Each `seg_NNN.wav` has a `seg_NNN.json` beside it that records what
+the audio was made from: the text sent to the model, the TTS model and its catalog revision, and the voice and
+emotion settings in effect for that segment. A reference recording or voice file is identified by its content, so
+replacing the file counts as a change.
+
+A segment is generated again when any of these differ, when either file is missing or unreadable, or when the WAV is
+not the file hftool wrote. Changing only a segment's timing reuses its audio.
+
+Reuse follows the audio inputs, not the segment number. Inserting, deleting or renumbering lines reuses the audio
+already in the folder: a line that moves to another number gets its WAV copied to the new `seg_NNN.wav`, and only new
+or edited lines are generated. Segment ids must be unique, because each id names one file; a script that uses an id
+twice is rejected before anything runs.
+
+The log shows `reused` (with `audio from seg_NNN.wav` when it moved to another number) or `generated` for each
+segment, and a total such as `Reused 12 of 14 segments`. When every segment is reused, the TTS model is not loaded.
+A run that stops part-way keeps the segments it finished.
+
+Reuse trusts the records in the segments folder. If the folder came from someone else (a shared or downloaded
+project), delete it or run once with `--regenerate`.
+
+`--regenerate` generates every segment again. Use it after upgrading a TTS package, after downloading a newer copy of
+a model that has no pinned revision, or for a new take of the same lines (Chatterbox output varies between runs).
+
+```bash
+hftool voiceover --script timing.srt --output narration.wav --regenerate
+```
+
+Files of segments that are no longer in the script stay in the folder and are never merged. Deleting the folder
+removes them.
+
 ## Options
 
 | Option | Use |
 |--------|-----|
+| `--regenerate` | Generate every segment again instead of [reusing unchanged ones](#reusing-segments) |
 | `--fit-narration` | Stop segments overlapping, and hold the last video frame so the final line is not cut off |
 | `--normalize-script` | With `--script`: strip caption markup (numbering, bullets, markdown, spaced dashes) |
 | `--no-edit` | Skip the script review |

@@ -133,6 +133,13 @@ class VoiceoverScreen(VlmSelectorMixin, ScriptEditorMixin, Screen):
     #capture-row > Select {
         width: 1fr;
     }
+    #segment-reuse-row {
+        height: auto;
+        margin: 1 0 0 0;
+    }
+    #segment-reuse-row > Select {
+        width: 1fr;
+    }
     #start-btn {
         margin: 1 0;
     }
@@ -334,6 +341,16 @@ class VoiceoverScreen(VlmSelectorMixin, ScriptEditorMixin, Screen):
                         id="capture-interval-select",
                     )
 
+                with Horizontal(id="segment-reuse-row"):
+                    yield Select(
+                        [
+                            ("Reuse unchanged segments", "reuse"),
+                            ("Regenerate all segments", "regenerate"),
+                        ],
+                        value="reuse",
+                        id="segment-reuse-select",
+                    )
+
             yield Button("Start Voiceover", variant="success", id="start-btn")
 
             # Progress section (shown during execution)
@@ -475,15 +492,19 @@ class VoiceoverScreen(VlmSelectorMixin, ScriptEditorMixin, Screen):
     # ------------------------------------------------------------------
 
     def _cleanup_work_dirs(self, output_path: str) -> None:
-        """Remove cached keyframes and segments from a previous run."""
+        """Remove cached keyframes from a previous run.
+
+        Keyframes are extracted again from the video on every Auto run, and
+        View Keyframes must not show frames of a previous video. Segment audio
+        is kept so unchanged segments are reused.
+        """
         import shutil
 
         work_dir = os.path.dirname(os.path.abspath(output_path))
 
-        for subdir in ("voiceover_keyframes", "voiceover_segments"):
-            path = os.path.join(work_dir, subdir)
-            if os.path.isdir(path):
-                shutil.rmtree(path, ignore_errors=True)
+        path = os.path.join(work_dir, "voiceover_keyframes")
+        if os.path.isdir(path):
+            shutil.rmtree(path, ignore_errors=True)
 
         self._keyframe_dir = None
 
@@ -521,6 +542,7 @@ class VoiceoverScreen(VlmSelectorMixin, ScriptEditorMixin, Screen):
         voice = self.query_one("#voice-select", Select).value
         voice_ref = self.query_one("#voice-ref-input", Input).value.strip()
         capture_interval = self.query_one("#capture-interval-select", Select).value
+        regenerate = self.query_one("#segment-reuse-select", Select).value == "regenerate"
         vlm_source = str(self.query_one("#vlm-source-select", Select).value)
 
         if vlm_source == "online":
@@ -558,7 +580,7 @@ class VoiceoverScreen(VlmSelectorMixin, ScriptEditorMixin, Screen):
         self.query_one("#stage-label", Label).update("")
         self.query_one("#progress", ProgressBar).update(total=100, progress=0)
 
-        # Clean up cached data from previous run
+        # Clean up cached keyframes from the previous run (segment audio is kept for reuse)
         self._cleanup_work_dirs(output_path)
 
         self.query_one("#start-btn").display = False
@@ -577,7 +599,7 @@ class VoiceoverScreen(VlmSelectorMixin, ScriptEditorMixin, Screen):
         self._run_voiceover_worker(
             mode, video_path, script_path, output_path,
             tts_model, style, device, voice, voice_ref, capture_interval,
-            vlm_model,
+            vlm_model, regenerate=regenerate,
         )
 
     # ------------------------------------------------------------------
@@ -598,6 +620,7 @@ class VoiceoverScreen(VlmSelectorMixin, ScriptEditorMixin, Screen):
         voice_ref: str = "",
         capture_interval: str = "auto",
         vlm_model: str = "qwen3-vl-8b",
+        regenerate: bool = False,
     ) -> None:
         """Run the voiceover pipeline in a background thread."""
         import logging
@@ -627,6 +650,7 @@ class VoiceoverScreen(VlmSelectorMixin, ScriptEditorMixin, Screen):
                 vlm_model=vlm_model,
                 narration_style=style,
                 no_edit=True,
+                regenerate=regenerate,
             )
 
             # Route task log/progress through the TUI's RichLog

@@ -9,7 +9,6 @@ from __future__ import annotations
 import gc
 import json
 import os
-import shutil
 import threading
 import time
 from typing import Any, Callable, Optional
@@ -203,14 +202,7 @@ class VoiceoverPipeline:
             f"Segments: {len(script.segments)}",
         )
 
-        # Remove old segment files so voice/script changes take effect
-        seg_dir = os.path.join(
-            os.path.dirname(os.path.abspath(output_path)),
-            "voiceover_segments",
-        )
-        if os.path.isdir(seg_dir):
-            shutil.rmtree(seg_dir, ignore_errors=True)
-
+        # Segment audio from earlier runs stays in place; VoiceoverTask reuses unchanged segments.
         task._generate_and_merge(script, output_path, video_path, keep_audio=False)
 
     def _free_vram(self) -> None:

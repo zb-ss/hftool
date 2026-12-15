@@ -11,11 +11,18 @@ Supports every catalog TTS model that loads in-process (Kokoro, Chatterbox, Phon
 Models that run only in an isolated environment (Ming) are rejected up front.
 """
 
+import errno
+import hashlib
+import json
 import os
 import re
+import secrets
+import shutil
+import stat
 import subprocess
 import time
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from collections import Counter
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
 
 from hftool.io.script_parser import ScriptData, ScriptSegment, parse_script
 from hftool.io.audio_mixer import SegmentAudio, merge_segments, merge_with_video
@@ -41,6 +48,81 @@ EMOTION_LEVELS: Dict[str, float] = {
 # a path as a file with torch.load, so separators, dots and "~" must never get through.
 _VOICE_NAME_RE = re.compile(r"[A-Za-z0-9_,-]+")
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+# Windows lacks O_NOFOLLOW and O_NONBLOCK; O_BINARY exists only there.
+_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
+_BINARY = getattr(os, "O_BINARY", 0)
+_SEGMENT_SIDECAR_RE = re.compile(r"^seg_\d+\.json$")
+
+
+def _open_regular_file(path: str, follow_symlinks: bool = True) -> Optional[int]:
+    """Open a file read-only and return the descriptor, or None unless it is a regular file.
+
+    Opening never blocks (a FIFO opens at once) and the type is checked on the descriptor, so a device or a
+    pipe is never read. With ``follow_symlinks=False`` a symbolic link is refused.
+    """
+    flags = os.O_RDONLY | _NONBLOCK | _BINARY | (0 if follow_symlinks else _NOFOLLOW)
+    try:
+        descriptor = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        is_regular = stat.S_ISREG(os.fstat(descriptor).st_mode)
+    except OSError:
+        is_regular = False
+    if not is_regular:
+        os.close(descriptor)
+        return None
+    return descriptor
+
+
+def _file_sha256(path: str, follow_symlinks: bool = True) -> Optional[str]:
+    """SHA-256 hex digest of a regular file's content, or None when it cannot be read."""
+    descriptor = _open_regular_file(path, follow_symlinks)
+    if descriptor is None:
+        return None
+    digest = hashlib.sha256()
+    try:
+        with os.fdopen(descriptor, "rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+    except OSError:
+        return None
+    return digest.hexdigest()
+
+
+def _remove_quietly(path: str) -> None:
+    """Remove a temporary file if it is still there."""
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+
+
+def _create_temp_file(directory: str, prefix: str, suffix: str) -> Tuple[int, str]:
+    """Create a new, unpredictably named file in ``directory``; return its write descriptor and path.
+
+    Like ``mkstemp`` (exclusive creation, so an existing name or link is never opened), but the file gets the
+    permissions of a file written directly (0666 less the umask) instead of 0600, because it is moved into place
+    as a segment, the merged narration or, through it, the user's output.
+    """
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW | _BINARY
+    for _ in range(100):
+        path = os.path.join(directory, f"{prefix}{secrets.token_hex(8)}{suffix}")
+        try:
+            return os.open(path, flags, 0o666), path
+        except FileExistsError:
+            continue
+    raise FileExistsError(errno.EEXIST, "No unused temporary file name", directory)
+
+
+def _make_temp_file(directory: str, prefix: str, suffix: str) -> str:
+    """Create an empty, uniquely named file in ``directory`` and return its path."""
+    descriptor, path = _create_temp_file(directory, prefix, suffix)
+    os.close(descriptor)
+    return path
 
 
 def printable(value: Any) -> str:
@@ -115,6 +197,11 @@ class VoiceoverTask:
     FIT_GAP_MS = 150          # minimum silent gap inserted between segments
     FIT_TAIL_MARGIN_MS = 300  # extra video tail beyond narration end
 
+    # Bump when segment audio can change for the same key inputs (for example a changed default inside a
+    # TTS runner) or when the sidecar format changes.
+    SEGMENT_KEY_VERSION = 1
+    SEGMENT_KEY_MAX_BYTES = 4096  # a real sidecar is about 200 bytes; anything larger is not ours
+
     def __init__(
         self,
         device: str = "auto",
@@ -129,6 +216,7 @@ class VoiceoverTask:
         scene_threshold: float = 3.0,
         no_edit: bool = False,
         save_script: Optional[str] = None,
+        regenerate: bool = False,
     ):
         self.device = device
         self.dtype = dtype
@@ -143,6 +231,9 @@ class VoiceoverTask:
         self.scene_grouping = True
         self.no_edit = no_edit
         self.save_script = save_script
+        self.regenerate = regenerate
+        self._catalog_traits: Optional[Tuple[str, Optional[str]]] = None
+        self._file_hashes: Dict[str, Optional[str]] = {}
         self._tts_task = None
         self._vlm_task = None
         self._console = None
@@ -174,6 +265,31 @@ class VoiceoverTask:
         """Resolve ``tts_model`` against the catalog; fails before any pipeline work starts."""
         return resolve_voiceover_tts_model(self.tts_model)
 
+    def _apply_default_voice(self, model_info: "ModelInfo") -> None:
+        """Use the catalog's default voice when the user chose none."""
+        if not self.voice:
+            self.voice = model_info.inference_defaults.get("voice")
+
+    def _voice_traits(self) -> Tuple[str, Optional[str]]:
+        """Return (voice kind, emotion kwarg name) of the TTS model.
+
+        Before the model is loaded the traits are derived from the catalog repository id the way the loader
+        detects the model type, so reuse can be decided without loading.
+        """
+        if self._tts_task is not None and self._tts_task._pipeline is not None:
+            pipeline = self._tts_task._pipeline
+            return self._tts_task.voice_kind(pipeline), self._tts_task.emotion_param(pipeline)
+        if self._catalog_traits is None:
+            from hftool.tasks.text_to_speech import TextToSpeechTask
+
+            _, model_info = self.validate_tts_model()
+            model_type = TextToSpeechTask(device=self.device, dtype=self.dtype)._detect_model_type(model_info.repo_id)
+            self._catalog_traits = (
+                TextToSpeechTask.VOICE_KINDS.get(model_type, "none"),
+                TextToSpeechTask.EMOTION_PARAMS.get(model_type),
+            )
+        return self._catalog_traits
+
     def _load_tts(self) -> None:
         """Load the TTS task and model, downloading if needed."""
         from hftool.tasks.text_to_speech import TextToSpeechTask
@@ -200,8 +316,7 @@ class VoiceoverTask:
         model_id = str(model_path)
         # A voice the user did not choose comes from the model's catalog defaults,
         # so each TTS model gets a voice it actually has.
-        if not self.voice:
-            self.voice = model_info.inference_defaults.get("voice")
+        self._apply_default_voice(model_info)
 
         load_kwargs = {}
         if self.voice_ref:
@@ -222,8 +337,7 @@ class VoiceoverTask:
 
     def _segment_infer_kwargs(self, segment: ScriptSegment) -> Dict[str, Any]:
         """Inference kwargs for one segment: its own voice and emotion, else the run-wide options."""
-        pipeline = self._tts_task._pipeline
-        kind = self._tts_task.voice_kind(pipeline)
+        kind, param = self._voice_traits()
         infer_kwargs: Dict[str, Any] = {}
         if kind == "name":
             voice = segment.voice or self.voice
@@ -233,22 +347,20 @@ class VoiceoverTask:
             voice_ref = segment.voice or self.voice_ref
             if voice_ref:
                 infer_kwargs["voice_ref"] = voice_ref
-        param = self._tts_task.emotion_param(pipeline)
         if param:
             level = emotion_level(segment.emotion)
             infer_kwargs[param] = self.exaggeration if level is None else level
         return infer_kwargs
 
-    def _check_voices(self, script: ScriptData) -> None:
-        """Check every voice the run will use, before any audio is generated."""
+    def _validate_voices(self, script: ScriptData) -> None:
+        """Voice checks that need no loaded model; run for the whole script before anything is loaded."""
         from hftool.utils.errors import HFToolError
 
         for seg in script.segments:
             if seg.voice is not None and not isinstance(seg.voice, str):
                 raise HFToolError(f"Segment {printable(seg.id)}: 'voice' must be a string")
 
-        pipeline = self._tts_task._pipeline
-        kind = self._tts_task.voice_kind(pipeline)
+        kind, _ = self._voice_traits()
         if kind == "none":
             if self.voice:
                 raise HFToolError(
@@ -262,6 +374,20 @@ class VoiceoverTask:
                         suggestion="Remove the segment's 'voice' field, or choose a TTS model that has voices.",
                     )
             return
+        if kind == "name":
+            for seg in script.segments:
+                if seg.voice:
+                    self._require_voice_name(seg)
+
+    def _check_voices(self, script: ScriptData) -> None:
+        """Check every voice the run will use, before any audio is generated."""
+        from hftool.utils.errors import HFToolError
+
+        self._validate_voices(script)
+        pipeline = self._tts_task._pipeline
+        kind, _ = self._voice_traits()
+        if kind == "none":
+            return
 
         voices: List[Tuple[str, str]] = []
         if kind == "reference" and self.voice_ref:
@@ -273,8 +399,6 @@ class VoiceoverTask:
         for seg in script.segments:
             if not seg.voice:
                 continue
-            if kind == "name":
-                self._require_voice_name(seg)
             voices.append((f"Segment {printable(seg.id)}", seg.voice))
 
         checked = set()
@@ -362,13 +486,242 @@ class VoiceoverTask:
             duration = 0.0
 
         self._log(
-            f"           {duration:.1f}s audio in {elapsed:.1f}s"
+            f"           generated {duration:.1f}s audio in {elapsed:.1f}s"
         )
 
         if self.progress_callback:
             self.progress_callback(index, total)
 
         return duration
+
+    def _file_fingerprint(self, path: str) -> Optional[str]:
+        """Content hash of a file a segment depends on, cached for the run."""
+        if path not in self._file_hashes:
+            self._file_hashes[path] = _file_sha256(path)
+        return self._file_hashes[path]
+
+    def _segment_key(self, segment: ScriptSegment, model_info: "ModelInfo") -> str:
+        """Hash of everything that shapes the audio of one segment."""
+        # The voice traits are part of the payload: a key computed before the model loads can then only match
+        # a stored key when the predicted traits equal the real ones. The local model path is never included.
+        kind, emotion_param = self._voice_traits()
+        kwargs = self._segment_infer_kwargs(segment)
+        payload = {
+            "version": self.SEGMENT_KEY_VERSION,
+            "repo_id": model_info.repo_id,
+            "revision": model_info.revision,
+            "voice_kind": kind,
+            "emotion_param": emotion_param,
+            "text": segment.text,
+            "kwargs": kwargs,
+            "files": {
+                name: self._file_fingerprint(value)
+                for name, value in kwargs.items()
+                if isinstance(value, str) and os.path.isfile(value)
+            },
+        }
+        canonical = json.dumps(payload, sort_keys=True, ensure_ascii=True, separators=(",", ":"), default=repr)
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+    def _segment_keys(self, script: ScriptData) -> List[str]:
+        """Reuse key of every segment, in script order."""
+        _, model_info = self.validate_tts_model()
+        return [self._segment_key(seg, model_info) for seg in script.segments]
+
+    @staticmethod
+    def _segment_key_path(seg_path: str) -> str:
+        """Sidecar path that holds the reuse key of a segment WAV."""
+        return os.path.splitext(seg_path)[0] + ".json"
+
+    @staticmethod
+    def _read_segment_record(path: str) -> Optional[Dict[str, Any]]:
+        """Read a sidecar defensively; anything unreadable, oversized or not an object is None."""
+        limit = VoiceoverTask.SEGMENT_KEY_MAX_BYTES
+        descriptor = _open_regular_file(path, follow_symlinks=False)
+        if descriptor is None:
+            return None
+        try:
+            with os.fdopen(descriptor, "rb") as handle:
+                if os.fstat(handle.fileno()).st_size > limit:
+                    return None
+                data = handle.read(limit + 1)
+            if len(data) > limit:
+                return None
+            record = json.loads(data.decode("utf-8"))
+        except (OSError, ValueError, RecursionError):
+            return None
+        return record if isinstance(record, dict) else None
+
+    def _is_segment_reusable(self, seg_path: str, key: str) -> bool:
+        """True when the WAV is the exact file hftool wrote for this key."""
+        record = self._read_segment_record(self._segment_key_path(seg_path))
+        if record is None:
+            return False
+        if record.get("version") != self.SEGMENT_KEY_VERSION or record.get("key") != key:
+            return False
+        wav_hash = _file_sha256(seg_path, follow_symlinks=False)
+        return wav_hash is not None and record.get("wav_sha256") == wav_hash
+
+    def _pending_segments(self, seg_paths: List[str], keys: List[str]) -> Set[int]:
+        """Indexes of the segments that must be generated."""
+        if self.regenerate:
+            return set(range(len(seg_paths)))
+        return {i for i, (path, key) in enumerate(zip(seg_paths, keys)) if not self._is_segment_reusable(path, key)}
+
+    def _write_segment_key(self, seg_path: str, key: str, wav_sha256: str) -> None:
+        """Write the sidecar through a temporary file; a link planted at the final name is replaced, not followed."""
+        record = {"version": self.SEGMENT_KEY_VERSION, "key": key, "wav_sha256": wav_sha256}
+        key_path = self._segment_key_path(seg_path)
+        descriptor, tmp_path = _create_temp_file(os.path.dirname(seg_path), ".seg_", ".tmp.json")
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                json.dump(record, handle, sort_keys=True)
+            os.replace(tmp_path, key_path)
+        finally:
+            _remove_quietly(tmp_path)
+
+    def _generate_segment_file(self, segment: ScriptSegment, seg_path: str, key: str, index: int, total: int) -> None:
+        """Generate a segment into a temporary file, move it into place, then record its key."""
+        # Must end in .wav (save_audio picks the format from the extension); the leading dot keeps it out of
+        # seg_*.wav.
+        tmp_path = _make_temp_file(os.path.dirname(seg_path), ".seg_", ".tmp.wav")
+        try:
+            self._generate_segment(segment, tmp_path, index, total)
+            wav_hash = _file_sha256(tmp_path, follow_symlinks=False)
+            if wav_hash is None:
+                from hftool.utils.errors import HFToolError
+
+                raise HFToolError("A generated segment could not be read back.")
+            os.replace(tmp_path, seg_path)
+        finally:
+            _remove_quietly(tmp_path)
+        # Only after the WAV is complete and in place.
+        self._write_segment_key(seg_path, key, wav_hash)
+
+    def _index_segment_sources(self, seg_dir: str, wanted_keys: Set[str]) -> Dict[str, Tuple[str, str]]:
+        """Map each wanted key to a (WAV path, WAV hash) already in the folder, whatever its segment number."""
+        index: Dict[str, Tuple[str, str]] = {}
+        try:
+            with os.scandir(seg_dir) as entries:
+                names = sorted(entry.name for entry in entries if _SEGMENT_SIDECAR_RE.match(entry.name))
+        except OSError:
+            return index
+        for name in names:
+            record = self._read_segment_record(os.path.join(seg_dir, name))
+            if record is None or record.get("version") != self.SEGMENT_KEY_VERSION:
+                continue
+            key = record.get("key")
+            if key not in wanted_keys or key in index:
+                continue
+            wav_path = os.path.join(seg_dir, os.path.splitext(name)[0] + ".wav")
+            wav_hash = _file_sha256(wav_path, follow_symlinks=False)
+            if wav_hash is not None and record.get("wav_sha256") == wav_hash:
+                index[key] = (wav_path, wav_hash)
+        return index
+
+    @staticmethod
+    def _copy_to_temp(source: str, directory: str, expected_hash: str) -> Optional[str]:
+        """Copy a verified source WAV to its own temporary file; None when the copy is not the expected audio."""
+        descriptor = _open_regular_file(source, follow_symlinks=False)
+        if descriptor is None:
+            return None
+        tmp_path = _make_temp_file(directory, ".seg_", ".tmp.wav")
+        is_copied = False
+        try:
+            with os.fdopen(descriptor, "rb") as src, open(tmp_path, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+            is_copied = _file_sha256(tmp_path, follow_symlinks=False) == expected_hash
+        except OSError:
+            pass
+        finally:
+            if not is_copied:
+                _remove_quietly(tmp_path)
+        return tmp_path if is_copied else None
+
+    def _stage_relocations(
+        self, seg_paths: List[str], keys: List[str], pending: Set[int], index: Dict[str, Tuple[str, str]]
+    ) -> Dict[int, Tuple[str, str]]:
+        """Phase A: copy every needed source to a temporary file; nothing in the folder is overwritten yet."""
+        staged: Dict[int, Tuple[str, str]] = {}
+        try:
+            for i in sorted(pending):
+                source = index.get(keys[i])
+                tmp_path = source and self._copy_to_temp(source[0], os.path.dirname(seg_paths[i]), source[1])
+                if tmp_path:
+                    staged[i] = (tmp_path, source[1])
+        except BaseException:
+            for tmp_path, _ in staged.values():
+                _remove_quietly(tmp_path)
+            raise
+        return staged
+
+    def _commit_relocations(self, staged: Dict[int, Tuple[str, str]], seg_paths: List[str], keys: List[str]) -> None:
+        """Phase B: move each staged copy onto its final name and record its key."""
+        try:
+            for i, (tmp_path, wav_hash) in staged.items():
+                os.replace(tmp_path, seg_paths[i])
+                self._write_segment_key(seg_paths[i], keys[i], wav_hash)
+        finally:
+            for tmp_path, _ in staged.values():
+                _remove_quietly(tmp_path)
+
+    def _relocate_segments(self, seg_paths: List[str], keys: List[str], pending: Set[int]) -> Dict[int, str]:
+        """Reuse audio that is in the folder under another segment number; returns index -> source file name."""
+        index = self._index_segment_sources(os.path.dirname(seg_paths[0]), {keys[i] for i in pending})
+        if not index:
+            return {}
+        staged = self._stage_relocations(seg_paths, keys, pending, index)
+        self._commit_relocations(staged, seg_paths, keys)
+        return {i: os.path.basename(index[keys[i]][0]) for i in staged}
+
+    def _settle_segments(self, seg_paths: List[str], keys: List[str]) -> Tuple[Set[int], Dict[int, str]]:
+        """Segments still to generate, and the ones whose audio was moved in from another segment number."""
+        pending = self._pending_segments(seg_paths, keys)
+        relocated: Dict[int, str] = {}
+        if pending and not self.regenerate:
+            relocated = self._relocate_segments(seg_paths, keys, pending)
+            pending -= set(relocated)
+        return pending, relocated
+
+    def _plan_segments(
+        self, script: ScriptData, seg_paths: List[str]
+    ) -> Tuple[List[str], Set[int], Dict[int, str]]:
+        """Decide which segments to generate; load the TTS model only when at least one is needed."""
+        keys = self._segment_keys(script)
+        pending, relocated = self._settle_segments(seg_paths, keys)
+        if not pending:
+            self._log(f"  All {len(seg_paths)} segments are unchanged; the TTS model is not loaded")
+            return keys, pending, relocated
+        self._log("[bold]Loading TTS model...[/bold]")
+        self._load_tts()
+        loaded_keys = self._segment_keys(script)
+        if loaded_keys != keys:
+            # The loaded model is not the type its repository id suggested: decide again.
+            keys = loaded_keys
+            pending, relocated = self._settle_segments(seg_paths, keys)
+        to_generate = ScriptData(segments=[script.segments[i] for i in sorted(pending)], metadata=script.metadata)
+        self._check_voices(to_generate)
+        self._warn_about_emotions(to_generate)
+        return keys, pending, relocated
+
+    def _synthesise_segments(
+        self, script: ScriptData, seg_paths: List[str], keys: List[str], pending: Set[int],
+        relocated: Optional[Dict[int, str]] = None,
+    ) -> None:
+        """Generate the pending segments and log the reused ones."""
+        relocated = relocated or {}
+        total = len(seg_paths)
+        for i, (seg, seg_path) in enumerate(zip(script.segments, seg_paths)):
+            if i in pending:
+                self._generate_segment_file(seg, seg_path, keys[i], i + 1, total)
+                continue
+            origin = f" (audio from {escape(printable(relocated[i]))})" if i in relocated else ""
+            self._log(
+                f"  [{i + 1}/{total}] Seg {escape(printable(seg.id))} @ {seg.start_ms / 1000:.0f}s: reused{origin}"
+            )
+            if self.progress_callback:
+                self.progress_callback(i + 1, total)
+        self._log(f"  Reused {total - len(pending)} of {total} segments")
 
     def _load_vlm(self) -> None:
         """Load the VLM provider (local model or API client)."""
@@ -481,6 +834,29 @@ class VoiceoverTask:
             metadata={"source_format": "asr", "source_file": audio_path},
         )
 
+    @staticmethod
+    def _validate_unique_ids(script: ScriptData) -> None:
+        """Segments with one id would share a file; refuse before any file is touched."""
+        from hftool.utils.errors import HFToolError
+
+        for seg_id, count in Counter(seg.id for seg in script.segments).items():
+            if count > 1:
+                raise HFToolError(
+                    f"Segment ids must be unique; id {printable(seg_id)} appears more than once.",
+                    suggestion="Renumber the segments so each id is used once.",
+                    sanitize=False,
+                )
+
+    @staticmethod
+    def _merge_narration(segment_audios: List[SegmentAudio], merged_audio_path: str) -> None:
+        """Merge through a temporary file so ffmpeg never writes through a link planted at the final name."""
+        tmp_path = _make_temp_file(os.path.dirname(merged_audio_path), ".merged_", ".wav")
+        try:
+            merge_segments(segment_audios, tmp_path)
+            os.replace(tmp_path, merged_audio_path)
+        finally:
+            _remove_quietly(tmp_path)
+
     def _generate_and_merge(
         self,
         script: ScriptData,
@@ -509,25 +885,21 @@ class VoiceoverTask:
 
         check_ffmpeg()
 
-        # Load TTS model
-        self._log("[bold]Loading TTS model...[/bold]")
-        self._load_tts()
-        self._check_voices(script)
-        self._warn_about_emotions(script)
+        self._file_hashes = {}
+        _, model_info = self.validate_tts_model()
+        self._apply_default_voice(model_info)
+        self._validate_voices(script)  # before any file is hashed or any model is loaded
+        self._validate_unique_ids(script)
 
-        # Generate TTS segments
-        self._log("[bold]Generating TTS audio...[/bold]")
         seg_dir = self._get_segments_dir(output_path)
         os.makedirs(seg_dir, exist_ok=True)
+        seg_paths = [os.path.join(seg_dir, f"seg_{seg.id:03d}.wav") for seg in script.segments]
+        keys, pending, relocated = self._plan_segments(script, seg_paths)
 
-        seg_paths: List[str] = []
-        total = len(script.segments)
+        # Generate TTS segments (reused ones keep their WAV; stale files in the folder are never merged)
+        self._log("[bold]Generating TTS audio...[/bold]")
         t_start = time.time()
-
-        for i, seg in enumerate(script.segments):
-            seg_path = os.path.join(seg_dir, f"seg_{seg.id:03d}.wav")
-            self._generate_segment(seg, seg_path, i + 1, total)
-            seg_paths.append(seg_path)
+        self._synthesise_segments(script, seg_paths, keys, pending, relocated)
 
         gen_time = time.time() - t_start
         self._log(f"  TTS generation completed in {gen_time:.1f}s")
@@ -558,7 +930,7 @@ class VoiceoverTask:
         # Merge audio segments
         self._log("[bold]Merging audio segments...[/bold]")
         merged_audio_path = os.path.join(seg_dir, "merged_narration.wav")
-        merge_segments(segment_audios, merged_audio_path)
+        self._merge_narration(segment_audios, merged_audio_path)
         self._log(f"  Merged audio: {merged_audio_path}")
 
         # Merge with video or copy audio output

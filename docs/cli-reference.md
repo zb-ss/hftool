@@ -156,6 +156,7 @@ See the [voiceover guide](voiceover.md). Pick one of `--auto`, `--revoice` or `-
 | `--normalize-script` | Strip caption markup before TTS |
 | `--fit-narration` | Prevent overlap and extend the video tail to fit speech |
 | `--segments-dir` | Directory for segment WAV files |
+| `--regenerate` | Generate every segment again instead of reusing unchanged ones |
 | `--vlm-model` | Local name, or `openai/...`, `google/...` |
 | `--style` | `tutorial`, `presentation`, `demo`, `casual`, `formal` |
 | `--scene-threshold` | Scene detection sensitivity (default 3.0) |

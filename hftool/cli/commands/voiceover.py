@@ -23,6 +23,8 @@ import click
               help="Use actual synth durations to prevent segment overlap and extend the video tail "
                    "(hold last frame) so the final segment isn't cut off")
 @click.option("--segments-dir", default=None, help="Directory to store/find segment WAV files")
+@click.option("--regenerate", is_flag=True,
+              help="Generate every segment again instead of reusing unchanged segment WAV files")
 @click.option("--voice-ref", default=None, help="Reference audio for voice cloning (Chatterbox only)")
 @click.option("--exaggeration", type=float, default=0.4, help="Emotion control for Chatterbox (default: 0.4)")
 @click.option("--vlm-model", default="qwen3-vl-8b",
@@ -48,6 +50,7 @@ def voiceover_command(
     normalize_script: bool,
     fit_narration: bool,
     segments_dir: Optional[str],
+    regenerate: bool,
     voice_ref: Optional[str],
     exaggeration: float,
     vlm_model: str,
@@ -89,6 +92,9 @@ def voiceover_command(
 
       # Keep original audio (ducked) + voiceover
       hftool voiceover --script timing.srt --video input.mp4 --output final.mp4 --keep-audio
+
+      # Speak every segment again (unchanged segments are reused by default)
+      hftool voiceover --script timing.srt --output narration.wav --regenerate
     """
     from hftool.tasks.voiceover import VoiceoverTask
     from hftool.cli.commands.setup import ensure_pytorch_ready
@@ -126,6 +132,7 @@ def voiceover_command(
         voice_ref=voice_ref,
         exaggeration=exaggeration,
         segments_dir=segments_dir,
+        regenerate=regenerate,
         vlm_model=vlm_model,
         narration_style=style,
         scene_threshold=scene_threshold,
