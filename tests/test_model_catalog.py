@@ -168,7 +168,8 @@ def test_image_to_image_pipeline_classes_accept_an_image():
             pipeline_cls = getattr(diffusers, info.pipeline_class, None)
         except (ImportError, RuntimeError):  # optional backend missing or incompatible
             pipeline_cls = None
-        if pipeline_cls is None:
+        # diffusers exports placeholder classes (with `_backends`) when torch or transformers is unavailable.
+        if pipeline_cls is None or hasattr(pipeline_cls, "_backends"):
             continue
         parameters = inspect.signature(pipeline_cls.__call__).parameters
         assert "image" in parameters, (
