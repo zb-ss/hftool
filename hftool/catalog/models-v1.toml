@@ -419,6 +419,7 @@ min_vram_gb = 8.0
 recommended_vram_gb = 12.0
 dtype = "float16"
 use_case = "legacy SDXL refinement"
+pipeline_class = "StableDiffusionXLImg2ImgPipeline"
 
 [tasks."image-to-image".models."sdxl-refiner".inference]
 num_inference_steps = 30
@@ -439,6 +440,7 @@ min_vram_gb = 8.0
 recommended_vram_gb = 12.0
 dtype = "float16"
 use_case = "legacy SDXL LoRAs"
+pipeline_class = "StableDiffusionXLImg2ImgPipeline"
 
 [tasks."image-to-image".models."sdxl".inference]
 num_inference_steps = 30

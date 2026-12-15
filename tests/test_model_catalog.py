@@ -4,6 +4,12 @@ from importlib import resources
 
 import pytest
 
+# A missing class makes the loader fall back to the repository's default pipeline, which may be
+# text-to-image and silently ignore the input image.
+IMAGE_CONDITIONED_PIPELINES = frozenset(
+    {"StableDiffusionXLImg2ImgPipeline", "QwenImageEditPlusPipeline", "Flux2KleinPipeline"}
+)
+
 
 def test_packaged_catalog_contains_verified_image_profiles():
     from hftool.core.models import get_model_info
@@ -121,3 +127,58 @@ def test_download_status_rejects_a_stale_pinned_revision(tmp_path, monkeypatch):
 
     assert get_download_status("example/model", "new") == "partial"
     assert get_download_status("example/model", "old") == "downloaded"
+
+
+def test_every_image_to_image_entry_declares_an_image_conditioned_pipeline():
+    """Every image-to-image entry must name a pipeline that consumes the input image."""
+    from hftool.core.models import MODEL_REGISTRY
+
+    entries = MODEL_REGISTRY["image-to-image"]
+    assert entries
+    for name, info in entries.items():
+        assert info.pipeline_class is not None and info.pipeline_class in IMAGE_CONDITIONED_PIPELINES, (
+            f"image-to-image model {name!r} must set an image-conditioned pipeline_class, "
+            f"got {info.pipeline_class!r}. A new class whose call accepts `image` must also be added to "
+            "IMAGE_CONDITIONED_PIPELINES in this file."
+        )
+
+
+def test_sdxl_image_to_image_entries_use_the_img2img_pipeline():
+    from hftool.core.models import get_model_info
+
+    assert get_model_info("image-to-image", "sdxl").pipeline_class == "StableDiffusionXLImg2ImgPipeline"
+    assert get_model_info("image-to-image", "sdxl-refiner").pipeline_class == "StableDiffusionXLImg2ImgPipeline"
+    assert get_model_info("image-to-image", "sdxl").inference_defaults["strength"] == 0.7
+    assert get_model_info("text-to-image", "sdxl").pipeline_class == "StableDiffusionXLPipeline"
+
+
+def test_image_to_image_pipeline_classes_accept_an_image():
+    """With diffusers installed, each declared class must take `image` (and `strength` when defaulted).
+
+    CI installs no diffusers, so this runs only where diffusers and its pipelines import.
+    """
+    diffusers = pytest.importorskip("diffusers")
+    import inspect
+
+    from hftool.core.models import MODEL_REGISTRY
+
+    checked = 0
+    for name, info in MODEL_REGISTRY["image-to-image"].items():
+        try:
+            pipeline_cls = getattr(diffusers, info.pipeline_class, None)
+        except (ImportError, RuntimeError):  # optional backend missing or incompatible
+            pipeline_cls = None
+        # diffusers exports placeholder classes (with `_backends`) when torch or transformers is unavailable.
+        if pipeline_cls is None or hasattr(pipeline_cls, "_backends"):
+            continue
+        parameters = inspect.signature(pipeline_cls.__call__).parameters
+        assert "image" in parameters, (
+            f"image-to-image model {name!r}: {info.pipeline_class} does not accept an `image` argument"
+        )
+        if "strength" in info.inference_defaults:
+            assert "strength" in parameters, (
+                f"image-to-image model {name!r}: {info.pipeline_class} does not accept `strength`"
+            )
+        checked += 1
+    if not checked:
+        pytest.skip("no image-to-image pipeline class available in the installed diffusers")

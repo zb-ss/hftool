@@ -5,7 +5,7 @@
 Edit images from a prompt. In the [TUI](tui.md), choose Image-to-Image, pick the
 image file and type the prompt.
 
-Transform existing images with Qwen Image Edit (default), FLUX.2 Klein, or SDXL Refiner:
+Transform existing images with Qwen Image Edit (default), FLUX.2 Klein, or SDXL (base or refiner):
 
 ```bash
 # Basic image editing with Qwen Image Edit (default)
@@ -40,6 +40,12 @@ hftool -t i2i -m sdxl-refiner \
        -i '{"image": "landscape.jpg", "prompt": "professional photography, enhanced colors"}' \
        -o enhanced.png \
        -- --strength 0.3
+
+# Stronger restyling with SDXL Base (strength defaults to 0.7)
+hftool -t i2i -m sdxl \
+       -i '{"image": "photo.jpg", "prompt": "oil painting, thick brush strokes"}' \
+       -o painting.png \
+       -- --strength 0.6
 ```
 
 **Supported models:**
@@ -48,6 +54,7 @@ hftool -t i2i -m sdxl-refiner \
 - `flux2-klein-9b` (~29 GB download) - Gated four-step editing, non-commercial license
 - `flux2-klein` - Backward-compatible alias for `flux2-klein-9b`; use the explicit 4B name for the commercial model
 - `sdxl-refiner` (~6.2 GB download) - Fast refinement and subtle changes
+- `sdxl` (~6.5 GB download) - SDXL Base img2img for stronger style transfer
 
 **Input format:** JSON with `image` (path or list of paths) and `prompt` (edit description)
 
@@ -78,12 +85,12 @@ hftool -t i2i -m sdxl-refiner \
 - The 9B entry is gated and non-commercial; accept its terms before download.
 - Current image pipelines require Diffusers 0.40 or newer.
 
-**SDXL Refiner parameters:**
+**SDXL parameters** (`sdxl-refiner` and `sdxl`, pass after `--`):
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
 | `--seed` | random | Random seed for reproducibility |
-| `--strength` | 0.3 | How much to change the image (0.0-1.0) |
+| `--strength` | 0.3 (`sdxl-refiner`), 0.7 (`sdxl`) | How much to change the image (0.0-1.0) |
 | `--num_inference_steps` | 30 | Number of denoising steps |
 | `--guidance_scale` | 7.5 | CFG guidance scale |
 
