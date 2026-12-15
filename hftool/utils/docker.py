@@ -986,7 +986,7 @@ def get_docker_run_command(
         if value:
             cmd.extend(["-e", f"{var}={value}"])
     for key, value in sorted(os.environ.items()):
-        if key.startswith("HF_XET_") and key not in hf_passthrough_vars and value:
+        if key.startswith("HF_XET_") and key not in hf_passthrough_vars and key != "HF_XET_CACHE" and value:
             cmd.extend(["-e", f"{key}={value}"])
 
     # Pass through API keys for cloud VLM providers (voiceover pipeline)

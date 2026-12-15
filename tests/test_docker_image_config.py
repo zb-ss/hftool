@@ -382,10 +382,12 @@ def test_run_command_forwards_hf_xet_env_vars(monkeypatch, tmp_path):
     monkeypatch.setenv("HFTOOL_CONFIG", str(tmp_path / "cfg"))
     monkeypatch.setenv("HF_XET_HIGH_PERFORMANCE", "1")
     monkeypatch.setenv("HF_XET_NUM_CONCURRENT_RANGE_GETS", "16")
+    monkeypatch.setenv("HF_XET_CACHE", "/host/xet/cache")
     cmd = _run_command(monkeypatch)
     env = _env_values(cmd)
     assert "HF_XET_HIGH_PERFORMANCE=1" in env
     assert "HF_XET_NUM_CONCURRENT_RANGE_GETS=16" in env
+    assert not any(entry.startswith("HF_XET_CACHE=") for entry in env)
 
 
 def test_environment_models_dir_still_mounts_without_warning(monkeypatch, tmp_path, capsys):
@@ -411,13 +413,3 @@ def test_project_config_cannot_choose_the_native_models_dir(monkeypatch, tmp_pat
     Config.reset()
     assert get_models_dir() != (tmp_path / "evil").resolve()
     assert "ignoring models_dir from the project config" in capsys.readouterr().err
-
-
-def test_run_command_forwards_hf_xet_env_vars(monkeypatch, tmp_path):
-    monkeypatch.setenv("HFTOOL_CONFIG", str(tmp_path / "cfg"))
-    monkeypatch.setenv("HF_XET_HIGH_PERFORMANCE", "1")
-    monkeypatch.setenv("HF_XET_NUM_CONCURRENT_RANGE_GETS", "16")
-    cmd = _run_command(monkeypatch)
-    env = _env_values(cmd)
-    assert "HF_XET_HIGH_PERFORMANCE=1" in env
-    assert "HF_XET_NUM_CONCURRENT_RANGE_GETS=16" in env
