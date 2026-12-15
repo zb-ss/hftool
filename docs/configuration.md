@@ -30,6 +30,28 @@ Highest first:
 | `<config dir>/docker.conf` | Docker or native mode chosen in setup |
 | `~/.hftool/models/` | Models (change with `models_dir`) |
 
+## The config Command
+
+```bash
+hftool config init           # write a commented template to <config dir>/config.toml
+hftool config init --force   # overwrite an existing file
+hftool config show           # effective settings, their source, and which files were loaded
+hftool config edit           # open the user config in $VISUAL or $EDITOR
+```
+
+`init` refuses to overwrite an existing file without `--force`. In the template every setting is commented out and
+shows its default or an example, so the new file changes nothing until you uncomment a line.
+
+`show` prints TOML. Each line ends with a comment naming the source: `default`, `user config`, `project config` or
+`env HFTOOL_...`. The header lists the user and project config paths with `loaded`, `not found` or
+`found but could not be read`. Command-line options are not shown, because they apply to one run. Settings that are
+not set and have no default are left out. [User config only](#user-config-only) settings never show a project value.
+
+`edit` creates the file from the template when it is missing. It uses `$VISUAL` first and then `$EDITOR`, and stops
+with an error when neither is set.
+
+All three commands honour `$HFTOOL_CONFIG`.
+
 ## Defaults
 
 ```toml
@@ -43,7 +65,7 @@ dtype = "bfloat16"       # bfloat16, float16, float32
 | `device` | Device when `--device` is `auto` |
 | `dtype` | Data type |
 | `models_dir` | Where models are stored (user config only) |
-| `auto_download` | Download without asking (user config only; always on in Docker) |
+| `auto_download` | `true` downloads missing models without asking; the default is to ask (user config only; applies in Docker too) |
 | `interactive` | `true` starts the wizard when you run `hftool` with no task |
 | `gpu_safety_reserve_gb` | VRAM kept free when choosing a GPU (default 2.0) |
 | `gpu_display_penalty_gb` | Penalty for a GPU driving a display (default 4.0) |
@@ -82,7 +104,8 @@ Then run `hftool -t t2i -m fast-image -i "A cat"`.
 
 The Settings screen (`s`) writes device, dtype, models directory and auto-download to `[defaults]`
 in the user config. Comments and other sections are kept. A setting controlled by an environment
-variable is shown but cannot be edited. In Docker this applies to auto-download.
+variable is shown but cannot be edited. In Docker, auto-download can be edited unless you set
+`HFTOOL_AUTO_DOWNLOAD` yourself.
 
 ## Docker, Hub, Download, Offload Memory and Video Placement Sections
 
@@ -134,6 +157,7 @@ This way a checked-out directory cannot choose the Docker image or the models di
 ## Check Your Setup
 
 ```bash
+hftool config show                               # effective settings and their source
 hftool doctor                                    # shows which config files exist
 hftool -t t2i -i "test" -o test.png --dry-run    # preview a run
 ```

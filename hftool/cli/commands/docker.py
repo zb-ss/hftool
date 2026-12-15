@@ -183,9 +183,12 @@ def docker_setup(mode: Optional[str]):
         _prepare_image(console, hw)
 
         console.print("\n[bold]You're all set![/bold]")
-        console.print("Run hftool commands normally - they'll execute in Docker automatically.")
+        console.print("Run hftool in the container with:")
+        console.print("  hftool docker run -- <hftool arguments>")
+        console.print("  hftool tui")
         console.print("\nExample:")
-        console.print('  hftool -t t2i -i "A sunset over mountains" -o sunset.png')
+        console.print('  hftool docker run -- -t t2i -i "A sunset over mountains" -o sunset.png')
+        console.print("\nA plain hftool -t ... command still runs natively on this machine.")
     else:
         set_docker_preference("native")
         console.print("\nMode set to: [bold]native[/bold]")

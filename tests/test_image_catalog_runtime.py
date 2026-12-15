@@ -27,6 +27,14 @@ class _FakePipeline:
         pass
 
 
+class _RecordingPipeline(_FakePipeline):
+    """Records the keyword arguments of the generation call."""
+
+    def __call__(self, **kwargs):
+        self.call_kwargs = kwargs
+        return SimpleNamespace(images=["generated"])
+
+
 class _AdapterPipeline(_FakePipeline):
     def load_lora_weights(self, path, **kwargs):
         self.adapter_call = (path, kwargs)
@@ -49,6 +57,7 @@ def isolated_diffusion_runtime(monkeypatch):
         __version__="0.40.0",
         Flux2KleinPipeline=type("Flux2KleinPipeline", (_FakePipeline,), {}),
         SanaSprintPipeline=type("SanaSprintPipeline", (_FakePipeline,), {}),
+        StableDiffusionXLImg2ImgPipeline=type("StableDiffusionXLImg2ImgPipeline", (_RecordingPipeline,), {}),
         QwenImagePipeline=type("QwenImagePipeline", (_AdapterPipeline,), {}),
         FlowMatchEulerDiscreteScheduler=_FakeScheduler,
     )
@@ -96,6 +105,47 @@ def test_catalog_dispatches_exact_pipeline_class(
     assert type(pipeline).__name__ == expected_class
     assert type(pipeline).last_model == "/models/base"
     assert type(pipeline).last_kwargs["torch_dtype"] is isolated_diffusion_runtime[1].float32
+
+
+@pytest.mark.parametrize("model_name, expected_strength", [("sdxl", 0.7), ("sdxl-refiner", 0.3)])
+def test_sdxl_image_to_image_dispatches_the_img2img_pipeline(
+    isolated_diffusion_runtime,
+    tmp_path,
+    model_name,
+    expected_strength,
+):
+    """The text-to-image SDXL class would ignore the input image."""
+    from PIL import Image
+
+    from hftool.core.executor import build_model_runtime_kwargs
+    from hftool.core.models import get_model_info
+    from hftool.tasks.diffusion_utils import load_catalog_pipeline
+    from hftool.tasks.image_to_image import create_task
+
+    info = get_model_info("image-to-image", model_name)
+    load_kwargs, inference_kwargs = build_model_runtime_kwargs(info)
+    pipeline = load_catalog_pipeline(
+        "/models/base",
+        device="cpu",
+        requested_dtype=None,
+        load_kwargs=load_kwargs,
+    )
+
+    assert type(pipeline).__name__ == "StableDiffusionXLImg2ImgPipeline"
+    assert inference_kwargs["strength"] == expected_strength
+
+    source = tmp_path / "source.png"
+    Image.new("RGB", (8, 8), "white").save(source)
+    result = create_task(device="cpu").run_inference(
+        pipeline,
+        {"image": str(source), "prompt": "a red door"},
+        **inference_kwargs,
+    )
+
+    assert result == "generated"
+    assert pipeline.call_kwargs["prompt"] == "a red door"
+    assert isinstance(pipeline.call_kwargs["image"], Image.Image)
+    assert pipeline.call_kwargs["strength"] == expected_strength
 
 
 def test_lightning_profile_loads_only_exact_adapter_and_scheduler(

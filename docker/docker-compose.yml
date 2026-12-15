@@ -11,6 +11,12 @@
 # Interactive mode:
 #   docker compose --profile rocm run --rm hftool-rocm -I
 #
+# Model downloads:
+#   HFTOOL_AUTO_DOWNLOAD is passed into the container only when it is set in
+#   the environment you run Compose from. When it is not set, hftool asks
+#   before downloading a missing model. To download without asking:
+#     HFTOOL_AUTO_DOWNLOAD=1 docker compose --profile rocm run --rm hftool-rocm <args>
+#
 # Output ownership note:
 #   These services run as root, so files written to /workspace are owned by
 #   root:root on the host. For headless/CI use prefer `hftool docker run`,
@@ -54,7 +60,8 @@ services:
     # Environment variables
     environment:
       - HF_TOKEN=${HF_TOKEN:-}
-      - HFTOOL_AUTO_DOWNLOAD=${HFTOOL_AUTO_DOWNLOAD:-1}
+      # Passed through only when set on the host; when unset, hftool asks before downloading a model
+      - HFTOOL_AUTO_DOWNLOAD
       - HSA_OVERRIDE_GFX_VERSION=${HSA_OVERRIDE_GFX_VERSION:-}
       - HFTOOL_MODELS_DIR=/models
     working_dir: /workspace
@@ -92,7 +99,8 @@ services:
     # Environment variables
     environment:
       - HF_TOKEN=${HF_TOKEN:-}
-      - HFTOOL_AUTO_DOWNLOAD=${HFTOOL_AUTO_DOWNLOAD:-1}
+      # Passed through only when set on the host; when unset, hftool asks before downloading a model
+      - HFTOOL_AUTO_DOWNLOAD
       - NVIDIA_VISIBLE_DEVICES=${NVIDIA_VISIBLE_DEVICES:-all}
       - HFTOOL_MODELS_DIR=/models
     working_dir: /workspace
@@ -117,7 +125,8 @@ services:
       - ${PWD:-./}:/workspace
     environment:
       - HF_TOKEN=${HF_TOKEN:-}
-      - HFTOOL_AUTO_DOWNLOAD=${HFTOOL_AUTO_DOWNLOAD:-1}
+      # Passed through only when set on the host; when unset, hftool asks before downloading a model
+      - HFTOOL_AUTO_DOWNLOAD
       - HFTOOL_MODELS_DIR=/models
     working_dir: /workspace
     stdin_open: true

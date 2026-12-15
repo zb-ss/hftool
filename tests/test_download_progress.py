@@ -1,5 +1,6 @@
 """Tests for download progress reporting and config-driven auto-download."""
 
+import io
 import time
 from pathlib import Path
 
@@ -7,6 +8,7 @@ import pytest
 
 from hftool.core import download
 from hftool.core.config import Config
+from hftool.utils.errors import HFToolError
 
 
 @pytest.fixture(autouse=True)
@@ -145,8 +147,122 @@ def test_env_overrides_config_auto_download(monkeypatch, isolated_env):
     Config.reset()
     seen = _record_download(monkeypatch)
     prompted = []
+    monkeypatch.setattr(download, "_can_prompt", lambda: True)
     monkeypatch.setattr(download, "prompt_download", lambda **kw: prompted.append(kw) or Path("/p"))
 
     download.ensure_model_available("org/model", 1.0, "t", "m", auto_download=True)
 
     assert prompted and not seen
+
+
+def test_no_terminal_and_auto_off_raises_clear_error(monkeypatch, isolated_env):
+    monkeypatch.setattr(download, "_can_prompt", lambda: False)
+    monkeypatch.setattr(download, "prompt_download", lambda **kw: pytest.fail("must not prompt"))
+    seen = _record_download(monkeypatch)
+
+    with pytest.raises(HFToolError) as error:
+        download.ensure_model_available("org/model", 1.0, "text-to-image", "Test model")
+
+    assert "HFTOOL_AUTO_DOWNLOAD=1" in str(error.value)
+    assert "hftool download -t text-to-image" in str(error.value)
+    assert not seen
+
+
+@pytest.mark.parametrize("source", ["env", "config"])
+def test_no_terminal_and_auto_on_downloads(monkeypatch, isolated_env, source):
+    if source == "env":
+        monkeypatch.setenv("HFTOOL_AUTO_DOWNLOAD", "1")
+    else:
+        (isolated_env / "config.toml").write_text("[defaults]\nauto_download = true\n")
+    Config.reset()
+    monkeypatch.setattr(download, "_can_prompt", lambda: False)
+    seen = _record_download(monkeypatch)
+
+    download.ensure_model_available("org/model", 1.0, "text-to-image", "Test model")
+
+    assert seen
+
+
+def test_can_prompt_false_for_non_terminal_stdin(monkeypatch):
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))
+    assert download._can_prompt() is False
+    monkeypatch.setattr("sys.stdin", None)
+    assert download._can_prompt() is False
+
+
+def test_can_prompt_false_while_full_screen_ui_is_active(monkeypatch):
+    class _Tty(io.StringIO):
+        def isatty(self):
+            return True
+
+    monkeypatch.setattr("sys.stdin", _Tty(""))
+    assert download._can_prompt() is True
+    download.set_full_screen_ui_active(True)
+    try:
+        assert download._can_prompt() is False
+    finally:
+        download.set_full_screen_ui_active(False)
+
+
+def test_full_screen_ui_auto_off_raises_instead_of_prompting(monkeypatch, isolated_env):
+    (isolated_env / "config.toml").write_text("[defaults]\nauto_download = false\n")
+    Config.reset()
+    monkeypatch.setattr("sys.stdin", type("T", (io.StringIO,), {"isatty": lambda self: True})(""))
+    monkeypatch.setattr(download.click, "confirm", lambda *a, **kw: pytest.fail("must not prompt"))
+    download.set_full_screen_ui_active(True)
+    try:
+        with pytest.raises(HFToolError) as error:
+            download.ensure_model_available(
+                "org/missing-model", 0.3, "text-to-speech", "Kokoro 82M", auto_download=True
+            )
+    finally:
+        download.set_full_screen_ui_active(False)
+    assert "HFTOOL_AUTO_DOWNLOAD=1" in str(error.value)
+
+
+def _record_file_download(monkeypatch):
+    seen = {}
+
+    def fake_download(**kwargs):
+        seen.update(kwargs)
+        return Path("/unused")
+
+    monkeypatch.setattr(download, "get_model_file_status", lambda *a, **kw: "not downloaded")
+    monkeypatch.setattr(download, "download_model_file_with_progress", fake_download)
+    return seen
+
+
+def test_model_file_config_opt_in_downloads_without_prompt(monkeypatch, isolated_env):
+    (isolated_env / "config.toml").write_text("[defaults]\nauto_download = true\n")
+    Config.reset()
+    seen = _record_file_download(monkeypatch)
+    monkeypatch.setattr(download.click, "confirm", lambda *a, **kw: pytest.fail("must not prompt"))
+
+    download.ensure_model_file_available("org/adapter", "a.safetensors", 0.5, "text-to-image", "Test model")
+
+    assert seen
+
+
+def test_model_file_no_terminal_and_auto_off_raises(monkeypatch, isolated_env):
+    seen = _record_file_download(monkeypatch)
+    monkeypatch.setattr(download, "_can_prompt", lambda: False)
+
+    with pytest.raises(HFToolError) as error:
+        download.ensure_model_file_available("org/adapter", "a.safetensors", 0.5, "text-to-image", "Test model")
+
+    assert "HFTOOL_AUTO_DOWNLOAD=1" in str(error.value)
+    assert not seen
+
+
+def test_model_file_env_off_beats_config_and_asks(monkeypatch, isolated_env):
+    (isolated_env / "config.toml").write_text("[defaults]\nauto_download = true\n")
+    monkeypatch.setenv("HFTOOL_AUTO_DOWNLOAD", "0")
+    Config.reset()
+    seen = _record_file_download(monkeypatch)
+    monkeypatch.setattr(download, "_can_prompt", lambda: True)
+    asked = []
+    monkeypatch.setattr(download.click, "confirm", lambda *a, **kw: asked.append(a) or True)
+
+    download.ensure_model_file_available("org/adapter", "a.safetensors", 0.5, "text-to-image", "Test model")
+
+    assert asked and seen

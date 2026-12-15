@@ -4,7 +4,9 @@ Defines available tasks, their handlers, and required dependencies.
 """
 
 from dataclasses import dataclass, field
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Tuple
+
+from hftool.utils.errors import HFToolError
 
 
 @dataclass
@@ -177,25 +179,10 @@ TASK_REGISTRY: Dict[str, TaskConfig] = {
     ),
     
     # ============================================
-    # QUESTION ANSWERING (transformers)
-    # ============================================
-    "question-answering": TaskConfig(
-        handler="hftool.tasks.transformers_generic",
-        library="transformers",
-        input_type="text",
-        output_type="text",
-        required_deps=["transformers", "torch"],
-        default_models=[
-            "distilbert-base-cased-distilled-squad",
-        ],
-        description="Answer questions from context",
-    ),
-    
-    # ============================================
     # SUMMARIZATION (transformers)
     # ============================================
     "summarization": TaskConfig(
-        handler="hftool.tasks.transformers_generic",
+        handler="hftool.tasks.seq2seq",
         library="transformers",
         input_type="text",
         output_type="text",
@@ -210,7 +197,7 @@ TASK_REGISTRY: Dict[str, TaskConfig] = {
     # TRANSLATION (transformers)
     # ============================================
     "translation": TaskConfig(
-        handler="hftool.tasks.transformers_generic",
+        handler="hftool.tasks.seq2seq",
         library="transformers",
         input_type="text",
         output_type="text",
@@ -283,21 +270,6 @@ TASK_REGISTRY: Dict[str, TaskConfig] = {
         ],
         description="Analyze images with vision-language models (Qwen 3 VL, InternVL)",
     ),
-
-    # ============================================
-    # IMAGE-TO-TEXT (transformers)
-    # ============================================
-    "image-to-text": TaskConfig(
-        handler="hftool.tasks.transformers_generic",
-        library="transformers",
-        input_type="image",
-        output_type="text",
-        required_deps=["transformers", "PIL", "torch"],
-        default_models=[
-            "Salesforce/blip-image-captioning-base",
-        ],
-        description="Generate captions for images",
-    ),
 }
 
 # Task aliases for convenience
@@ -312,10 +284,50 @@ TASK_ALIASES: Dict[str, str] = {
     "stt": "automatic-speech-recognition",
     "speech-to-text": "automatic-speech-recognition",
     "llm": "text-generation",
-    "qa": "question-answering",
     "vo": "voiceover",
     "vlm": "vision-language",
 }
+
+# Tasks that were removed, with the user-facing message and a suggestion.
+# Messages must not contain a slash: HFToolError rewrites path-like substrings.
+_QA_REMOVED = (
+    "The 'question-answering' task (alias 'qa') was removed in hftool 0.11.0 "
+    "(Transformers 5 dropped its pipeline) and has no replacement task.",
+    "Run 'hftool --list-tasks' to see the available tasks.",
+)
+REMOVED_TASKS: Dict[str, Tuple[str, str]] = {
+    "image-to-text": (
+        "The 'image-to-text' task was removed in hftool 0.11.0 (Transformers 5 dropped its pipeline). "
+        "Caption images with the vision-language task instead: hftool -t vlm -i photo.jpg -o caption.txt",
+        "Use the vision-language task: hftool -t vlm -i photo.jpg -o caption.txt",
+    ),
+    "question-answering": _QA_REMOVED,
+    "qa": _QA_REMOVED,
+}
+
+
+class RemovedTaskError(HFToolError, ValueError):
+    """A removed task was requested.
+
+    Also a ValueError so lookup callers that treat unknown tasks as "no model"
+    fall through to the normal run path, which reports this message.
+    """
+
+
+def raise_if_task_removed(task: str) -> None:
+    """Raise HFToolError when ``task`` names a removed task.
+
+    Args:
+        task: Task name or alias as given by the user
+
+    Raises:
+        HFToolError: If the task was removed
+    """
+    entry = REMOVED_TASKS.get(task)
+    if entry is None:
+        return
+    message, suggestion = entry
+    raise RemovedTaskError(message, suggestion=suggestion)
 
 
 def get_task_config(task: str) -> TaskConfig:
@@ -328,8 +340,11 @@ def get_task_config(task: str) -> TaskConfig:
         TaskConfig for the task
     
     Raises:
+        HFToolError: If the task was removed
         ValueError: If the task is not found
     """
+    raise_if_task_removed(task)
+
     # Resolve alias
     resolved = TASK_ALIASES.get(task, task)
     

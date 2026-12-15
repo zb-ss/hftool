@@ -37,7 +37,8 @@ hftool tui
   container. A plain `hftool -t ...` runs on the host and needs a native install.
 - The container sees only the GPUs hftool selects; see [Docker](docker.md) and
   [GPU placement](gpu-placement.md).
-- Inside Docker, hftool downloads models without asking.
+- Inside Docker, hftool asks before downloading a missing model, as a native run
+  does. See [Model management](models.md).
 
 Upgrade both parts together:
 

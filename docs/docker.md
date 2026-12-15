@@ -25,6 +25,7 @@ use. See [Installation](installation.md).
 hftool docker status    # hardware, Docker, and which image is used
 hftool docker pull      # fetch the published image
 hftool docker update    # pull a newer image, or rebuild a local one
+hftool doctor           # also reports the image and running hftool containers
 ```
 
 In the TUI, open Settings (`s`) and choose **Update image**. See [Terminal UI](tui.md).
@@ -68,7 +69,8 @@ hftool docker run --gpu 0,1 -- -t t2v -m hunyuanvideo-1.5-480p -i "A cat" -o cat
 With `-o`, the output file opens on the host when the run finishes. Add `--no-open` after `--` to stop that.
 
 `hftool docker setup` is an optional wizard. It detects your hardware and fetches or builds the image. It does not
-change how `hftool -t ...` runs.
+change how `hftool -t ...` runs. `hftool doctor` reads the saved mode: in Docker mode, or when the image is
+already present, it reports a missing host PyTorch as optional.
 
 ### GPU selection
 
@@ -125,9 +127,13 @@ container that changes their owner to you.
 | `HFTOOL_CPU_OFFLOAD`, `HFTOOL_MULTI_GPU` | Placement choices |
 | `HFTOOL_OFFLOAD_MEMORY_*`, `HFTOOL_VIDEO_PLACEMENT_*` | Placement tuning (numbers) |
 | `HFTOOL_DEBUG`, `HFTOOL_LOG_FILE` | Logging (the log directory is mounted) |
+| `HFTOOL_AUTO_DOWNLOAD` | Download confirmation, only when you set it |
 
-The container always gets `HFTOOL_AUTO_DOWNLOAD=1`, so models download without a prompt. All variables are described
-in [Environment variables](environment.md).
+`HFTOOL_AUTO_DOWNLOAD` is passed only when you set it to `1` or `0` (also `true`/`false`, `yes`/`no`). Otherwise
+the container reads `auto_download` from your user config and asks before downloading a missing model. A run without a
+terminal (a script, CI or a pipe) cannot ask: it stops with an error unless auto-download is on. Set
+`HFTOOL_AUTO_DOWNLOAD=1` for that run, or download first with `hftool docker run -- download -t <task>`. All variables
+are described in [Environment variables](environment.md).
 
 ## Stopping and Leftover Containers
 
@@ -143,7 +149,36 @@ hftool docker cleanup          # list running hftool containers and ask before s
 hftool docker cleanup --yes    # stop without asking
 ```
 
-## Legacy: install.sh
+## Installer script: install.sh
 
-`install.sh` in the repository root is a legacy installer and is not recommended. It builds the image locally from a
-clone and installs a Docker-only wrapper at `~/.local/bin/hftool`, which replaces a pipx-installed `hftool`.
+`install.sh` in the repository root automates the steps in [Installation](installation.md):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/zb-ss/hftool/master/install.sh | bash
+```
+
+- It installs `hftool` with pipx, or upgrades it when it is already installed. If pipx is missing, it offers to install
+  it with the system package manager (apt, dnf, pacman or Homebrew), or prints the command to run.
+- Linux with an AMD GPU and a working Docker: it installs `hftool`, then runs `hftool docker pull` to fetch the
+  published image. It does not build an image, clone the repository or write a wrapper script.
+- Linux with an AMD GPU but no working Docker: it installs `hftool` and tells you to install Docker and run
+  `hftool docker pull`. For a native ROCm install instead, run `pipx install --force "hftool[all]"`, then replace
+  PyTorch with its ROCm build as described in [Installation](installation.md).
+- Every other system: it installs `hftool[all]` and points to the native steps in [Installation](installation.md). If
+  `hftool` was already installed without extras, it never reinstalls it for you. It prints the
+  `pipx install --force "hftool[all]"` command instead, because that replaces any PyTorch build you installed yourself.
+- Questions are asked on the terminal even when the script is piped into bash, and the default answer is no. Without a
+  terminal, or when the answer cannot be read, it does not install pipx unless `--yes` is passed.
+- A Docker wrapper left at `~/.local/bin/hftool` by the earlier version of this script is renamed, not deleted, so the
+  pipx command takes its place.
+
+Options:
+
+- `--yes` answers yes to every question.
+- `--no-pull` skips the image pull.
+
+Pass them after `bash -s --`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/zb-ss/hftool/master/install.sh | bash -s -- --yes
+```

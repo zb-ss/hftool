@@ -18,6 +18,7 @@ def clean_env(monkeypatch, tmp_path):
     for var in (
         "HFTOOL_DOCKER_IMAGE", "HFTOOL_DOCKER_IMAGE_SOURCE", "HFTOOL_DOCKER_REGISTRY_IMAGE",
         "HFTOOL_DOCKER_REGISTRY_TAG_TEMPLATE", "HFTOOL_DOCKER_LOCAL_IMAGE_TEMPLATE", "HFTOOL_MODELS_DIR",
+        "HFTOOL_AUTO_DOWNLOAD",
     ):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("HFTOOL_CONFIG", str(tmp_path / "cfg"))
@@ -172,6 +173,38 @@ def test_run_command_env_and_extra_env(monkeypatch, tmp_path):
     assert "HFTOOL_DOCKER_IMAGE=img:x" in env
     assert f"HFTOOL_HOST_MODELS_DIR={tmp_path / 'cfg' / 'models'}" in env
     assert "FOO=bar" in env
+
+
+def _auto_download_entries(cmd):
+    return [item for item in _env_values(cmd) if item.startswith("HFTOOL_AUTO_DOWNLOAD")]
+
+
+def test_run_command_does_not_force_auto_download(monkeypatch):
+    assert _auto_download_entries(_run_command(monkeypatch)) == []
+
+
+def test_run_command_config_auto_download_reaches_container_via_mount(monkeypatch, tmp_path):
+    _write_config(tmp_path, "[defaults]\nauto_download = true\n")
+    cmd = _run_command(monkeypatch)
+    assert _auto_download_entries(cmd) == []
+    assert "HFTOOL_CONFIG=/data/hftool" in _env_values(cmd)
+    assert f"{tmp_path / 'cfg'}:/data/hftool" in cmd
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [("1", "1"), ("0", "0"), (" TRUE ", "true"), ("no", "no"), ("Yes", "yes")],
+)
+def test_run_command_forwards_host_auto_download(monkeypatch, raw, expected):
+    monkeypatch.setenv("HFTOOL_AUTO_DOWNLOAD", raw)
+    entries = _auto_download_entries(_run_command(monkeypatch))
+    assert entries == [f"HFTOOL_AUTO_DOWNLOAD={expected}"]
+
+
+@pytest.mark.parametrize("raw", ["", "maybe", "2"])
+def test_run_command_skips_unrecognised_auto_download(monkeypatch, raw):
+    monkeypatch.setenv("HFTOOL_AUTO_DOWNLOAD", raw)
+    assert _auto_download_entries(_run_command(monkeypatch)) == []
 
 
 def test_run_command_mounts_models_dir_from_config(monkeypatch, tmp_path):

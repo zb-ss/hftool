@@ -101,6 +101,9 @@ def benchmark_command(
         sys.exit(1)
 
     # Benchmark specific model
+    from hftool.cli.commands.models import _exit_if_task_removed
+
+    _exit_if_task_removed(task)
     result = run_benchmark(
         task=task,
         model=model,
@@ -229,6 +232,7 @@ def doctor_command(ctx: click.Context, as_json: bool):
       - Python version
       - PyTorch installation
       - GPU availability
+      - Docker image and containers
       - ffmpeg (required for video/audio)
       - Network connectivity
       - Optional features
