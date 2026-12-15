@@ -30,6 +30,28 @@ Highest first:
 | `<config dir>/docker.conf` | Docker or native mode chosen in setup |
 | `~/.hftool/models/` | Models (change with `models_dir`) |
 
+## The config Command
+
+```bash
+hftool config init           # write a commented template to <config dir>/config.toml
+hftool config init --force   # overwrite an existing file
+hftool config show           # effective settings, their source, and which files were loaded
+hftool config edit           # open the user config in $VISUAL or $EDITOR
+```
+
+`init` refuses to overwrite an existing file without `--force`. In the template every setting is commented out and
+shows its default or an example, so the new file changes nothing until you uncomment a line.
+
+`show` prints TOML. Each line ends with a comment naming the source: `default`, `user config`, `project config` or
+`env HFTOOL_...`. The header lists the user and project config paths with `loaded`, `not found` or
+`found but could not be read`. Command-line options are not shown, because they apply to one run. Settings that are
+not set and have no default are left out. [User config only](#user-config-only) settings never show a project value.
+
+`edit` creates the file from the template when it is missing. It uses `$VISUAL` first and then `$EDITOR`, and stops
+with an error when neither is set.
+
+All three commands honour `$HFTOOL_CONFIG`.
+
 ## Defaults
 
 ```toml
@@ -135,6 +157,7 @@ This way a checked-out directory cannot choose the Docker image or the models di
 ## Check Your Setup
 
 ```bash
+hftool config show                               # effective settings and their source
 hftool doctor                                    # shows which config files exist
 hftool -t t2i -i "test" -o test.png --dry-run    # preview a run
 ```

@@ -127,6 +127,16 @@ Manages [isolated environments](models.md#isolated-environments).
 | `env remove <name>` | `--stale` | Only stale or incomplete directories |
 | | `-y, --yes` | Skip confirmation |
 
+## config
+
+Creates, shows and edits the user config. See [configuration](configuration.md#the-config-command).
+
+| Command | Option | Description |
+|---------|--------|-------------|
+| `config init` | `-f, --force` | Write the template user config; `--force` overwrites |
+| `config show` | | Effective settings, their source and the config files found |
+| `config edit` | | Open the user config in `$VISUAL` or `$EDITOR` |
+
 ## voiceover
 
 See the [voiceover guide](voiceover.md). Pick one of `--auto`, `--revoice` or `--script`.
@@ -190,7 +200,13 @@ Restart the shell afterwards.
 
 ## doctor
 
-Checks Python, PyTorch, GPU, ffmpeg, network, optional features and config files.
+Checks Python, PyTorch, GPU, Docker, ffmpeg, network, optional features and config files.
+
+When hftool runs through Docker, a missing host PyTorch is reported as optional instead of an error. The Docker check
+shows the saved mode, the image (name, source, present or not, version) and the running hftool containers. Doctor
+treats hftool as running through Docker when the mode saved by `hftool docker setup` is `docker`, or when no mode is
+saved and the image is present. A saved `native` mode keeps the PyTorch error. Doctor never pulls an image or starts
+a container.
 
 | Option | Description |
 |--------|-------------|

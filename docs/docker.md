@@ -25,6 +25,7 @@ use. See [Installation](installation.md).
 hftool docker status    # hardware, Docker, and which image is used
 hftool docker pull      # fetch the published image
 hftool docker update    # pull a newer image, or rebuild a local one
+hftool doctor           # also reports the image and running hftool containers
 ```
 
 In the TUI, open Settings (`s`) and choose **Update image**. See [Terminal UI](tui.md).
@@ -68,7 +69,8 @@ hftool docker run --gpu 0,1 -- -t t2v -m hunyuanvideo-1.5-480p -i "A cat" -o cat
 With `-o`, the output file opens on the host when the run finishes. Add `--no-open` after `--` to stop that.
 
 `hftool docker setup` is an optional wizard. It detects your hardware and fetches or builds the image. It does not
-change how `hftool -t ...` runs.
+change how `hftool -t ...` runs. `hftool doctor` reads the saved mode: in Docker mode, or when the image is
+already present, it reports a missing host PyTorch as optional.
 
 ### GPU selection
 

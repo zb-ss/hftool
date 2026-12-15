@@ -453,7 +453,7 @@ def main(
     CONFIGURATION:
       hftool config init                         # Create default config
       hftool config show                         # View current config
-      hftool config edit                         # Edit in $EDITOR
+      hftool config edit                         # Edit in $VISUAL or $EDITOR
 
     \b
     PREVIEW & HISTORY:
@@ -637,6 +637,7 @@ from hftool.cli.commands.tools import (  # noqa: E402
 from hftool.cli.commands.voiceover import voiceover_command  # noqa: E402
 from hftool.cli.commands.tui import tui_command  # noqa: E402
 from hftool.cli.commands.env import env_command  # noqa: E402
+from hftool.cli.commands.config import config_command  # noqa: E402
 
 main.add_command(setup_command)
 main.add_command(run_command)
@@ -653,6 +654,7 @@ main.add_command(doctor_command)
 main.add_command(voiceover_command)
 main.add_command(tui_command)
 main.add_command(env_command)
+main.add_command(config_command)
 
 
 if __name__ == "__main__":
