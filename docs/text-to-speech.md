@@ -43,6 +43,8 @@ hftool -t tts -i "This will be saved as MP3." -o output.mp3
 Chatterbox loads from the hftool models folder like every other catalog model, so it is downloaded once and asked
 for in the same way.
 
+The AMD ROCm Docker image includes the Chatterbox package, so in Docker only the model itself is downloaded.
+
 Set options after `--`: Kokoro takes `--voice` and `--speed`; Chatterbox takes
 `--voice_ref`, `--exaggeration`, `--cfg_weight` and `--temperature`.
 
