@@ -671,11 +671,14 @@ width = 768
 repo_id = "hexgrad/Kokoro-82M"
 name = "Kokoro 82M"
 model_type = "custom"
-size_gb = 0.3
+size_gb = 0.33
 default = true
 description = "Fast lightweight TTS (82M params, CPU-capable, Apache 2.0)"
 status = "standard"
 dependencies = ["kokoro>=0.8.0"]
+# Only the files the loader reads are downloaded (config.json, kokoro-v1_0.pth, voices/*.pt);
+# audio samples, evaluation images and the extra .md pages are skipped.
+ignore_patterns = ["samples/*", "eval/*", "*.md"]
 
 [tasks."text-to-speech".models."kokoro".inference]
 sample_rate = 24000

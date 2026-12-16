@@ -370,3 +370,395 @@ class TestChatterboxLoadsFromCatalogFolder:
         folder.mkdir()
         with pytest.raises(HFToolError, match="incomplete"):
             TextToSpeechTask(device="cpu").load_pipeline(str(folder))
+
+
+_KOKORO_DOWNLOAD_HINT = "Download it first: hftool download -t text-to-speech -m kokoro"
+_KOKORO_REDOWNLOAD_HINT = "Download it again: hftool download -t text-to-speech -m kokoro -f"
+
+
+def _install_fake_kokoro(monkeypatch):
+    """Put a fake kokoro module in sys.modules; return the record of KModel / KPipeline constructions."""
+    import sys
+    import types
+
+    import numpy as np
+
+    calls = {"model": [], "pipeline": []}
+
+    class FakeKModel:
+        def __init__(self, repo_id=None, config=None, model=None, disable_complex=False):
+            calls["model"].append({"repo_id": repo_id, "config": config, "model": model})
+            self.device = None
+            self.is_eval = False
+
+        def to(self, device):
+            self.device = device
+            return self
+
+        def eval(self):
+            self.is_eval = True
+            return self
+
+    class FakeKPipeline:
+        def __init__(self, lang_code, repo_id=None, model=True, trf=False, en_callable=None, device=None):
+            calls["pipeline"].append({"lang_code": lang_code, "repo_id": repo_id, "model": model})
+            self.lang_code = lang_code
+            self.loaded = []
+            self.spoken = []
+
+        def load_voice(self, voice):
+            self.loaded.append(voice)
+
+        def __call__(self, text, voice=None, speed=1):
+            self.spoken.append(voice)
+            yield types.SimpleNamespace(audio=np.zeros(4, dtype=np.float32))
+
+    module = types.ModuleType("kokoro")
+    module.KModel = FakeKModel
+    module.KPipeline = FakeKPipeline
+    monkeypatch.setitem(sys.modules, "kokoro", module)
+    monkeypatch.setattr("hftool.utils.deps.check_dependency", lambda *a, **k: None)
+    monkeypatch.setattr("hftool.core.device.configure_rocm_env", lambda *a, **k: None)
+    monkeypatch.setattr("hftool.core.device.detect_device", lambda *a, **k: "cpu")
+    return calls
+
+
+def _kokoro_folder(tmp_path, voices=("af_heart", "af_bella", "af_nicole", "am_michael", "jf_alpha")):
+    folder = tmp_path / "hexgrad--Kokoro-82M"
+    (folder / "voices").mkdir(parents=True)
+    (folder / "config.json").write_text("{}")
+    (folder / "kokoro-v1_0.pth").write_text("")
+    for name in voices:
+        (folder / "voices" / f"{name}.pt").write_text("")
+    return folder
+
+
+class TestKokoroLoadsFromCatalogFolder:
+    def test_loads_the_local_folder(self, monkeypatch, tmp_path):
+        from hftool.tasks.text_to_speech import TextToSpeechTask
+
+        calls = _install_fake_kokoro(monkeypatch)
+        folder = _kokoro_folder(tmp_path)
+
+        pipeline = TextToSpeechTask(device="cpu").load_pipeline(str(folder))
+
+        assert calls["model"] == [{
+            "repo_id": "hexgrad/Kokoro-82M",
+            "config": str(folder / "config.json"),
+            "model": str(folder / "kokoro-v1_0.pth"),
+        }]
+        assert len(calls["pipeline"]) == 1
+        pipe_call = calls["pipeline"][0]
+        assert pipe_call["lang_code"] == "a"
+        assert pipe_call["repo_id"] == "hexgrad/Kokoro-82M"
+        kmodel = pipe_call["model"]
+        assert kmodel.device == "cpu"
+        assert kmodel.is_eval is True
+        assert pipeline["type"] == "kokoro"
+        assert pipeline["device"] == "cpu"
+        assert pipeline["voices_dir"] == str(folder / "voices")
+
+    def test_lang_kwarg_is_forwarded(self, monkeypatch, tmp_path):
+        from hftool.tasks.text_to_speech import TextToSpeechTask
+
+        calls = _install_fake_kokoro(monkeypatch)
+        folder = _kokoro_folder(tmp_path)
+
+        TextToSpeechTask(device="cpu").load_pipeline(str(folder), lang="b")
+
+        assert calls["pipeline"][0]["lang_code"] == "b"
+
+    @pytest.mark.parametrize("device,expected", [("cpu", "cpu"), ("cuda", "cuda"), ("cuda:1", "cuda:1"), ("mps", "cpu")])
+    def test_device_mapping(self, monkeypatch, tmp_path, device, expected):
+        from hftool.tasks.text_to_speech import TextToSpeechTask
+
+        calls = _install_fake_kokoro(monkeypatch)
+        folder = _kokoro_folder(tmp_path)
+
+        pipeline = TextToSpeechTask(device="cpu")._load_kokoro(str(folder), device)
+
+        assert calls["pipeline"][0]["model"].device == expected
+        assert pipeline["device"] == expected
+
+    def test_legacy_signatures(self, monkeypatch, tmp_path):
+        import sys
+
+        from hftool.tasks.text_to_speech import TextToSpeechTask
+
+        _install_fake_kokoro(monkeypatch)
+        kokoro = sys.modules["kokoro"]
+        model_calls = []
+        pipe_calls = []
+
+        class LegacyKModel:
+            def __init__(self, config=None, model=None):
+                model_calls.append({"config": config, "model": model})
+
+            def to(self, device):
+                return self
+
+            def eval(self):
+                return self
+
+        class LegacyKPipeline:
+            def __init__(self, lang, model=True):
+                pipe_calls.append({"lang": lang, "model": model})
+
+        monkeypatch.setattr(kokoro, "KModel", LegacyKModel)
+        monkeypatch.setattr(kokoro, "KPipeline", LegacyKPipeline)
+        folder = _kokoro_folder(tmp_path)
+
+        TextToSpeechTask(device="cpu").load_pipeline(str(folder))
+
+        assert model_calls == [{"config": str(folder / "config.json"), "model": str(folder / "kokoro-v1_0.pth")}]
+        assert len(pipe_calls) == 1
+        assert pipe_calls[0]["lang"] == "a"
+        assert isinstance(pipe_calls[0]["model"], LegacyKModel)
+
+    def test_a_repo_id_is_not_a_folder(self, monkeypatch):
+        from hftool.tasks.text_to_speech import TextToSpeechTask
+        from hftool.utils.errors import HFToolError
+
+        calls = _install_fake_kokoro(monkeypatch)
+        with pytest.raises(HFToolError) as excinfo:
+            TextToSpeechTask(device="cpu").load_pipeline("hexgrad/Kokoro-82M")
+        assert excinfo.value.suggestion == _KOKORO_DOWNLOAD_HINT
+        assert calls == {"model": [], "pipeline": []}
+
+    @pytest.mark.parametrize("removed", ["config.json", "kokoro-v1_0.pth", "voices"])
+    def test_an_incomplete_folder_is_reported(self, monkeypatch, tmp_path, removed):
+        from hftool.tasks.text_to_speech import TextToSpeechTask
+        from hftool.utils.errors import HFToolError
+
+        calls = _install_fake_kokoro(monkeypatch)
+        folder = _kokoro_folder(tmp_path)
+        if removed == "voices":
+            for voice_file in (folder / "voices").glob("*.pt"):
+                voice_file.unlink()
+        else:
+            (folder / removed).unlink()
+
+        with pytest.raises(HFToolError, match="incomplete") as excinfo:
+            TextToSpeechTask(device="cpu").load_pipeline(str(folder))
+        assert excinfo.value.suggestion == _KOKORO_REDOWNLOAD_HINT
+        assert calls == {"model": [], "pipeline": []}
+
+
+class TestKokoroVoicesResolveToLocalFiles:
+    @staticmethod
+    def _load(monkeypatch, tmp_path):
+        from hftool.tasks.text_to_speech import TextToSpeechTask
+
+        _install_fake_kokoro(monkeypatch)
+        folder = _kokoro_folder(tmp_path)
+        task = TextToSpeechTask(device="cpu")
+        pipeline = task.load_pipeline(str(folder))
+        return task, pipeline, pipeline["pipeline"], folder
+
+    def test_default_voice(self, monkeypatch, tmp_path):
+        task, pipeline, fake, folder = self._load(monkeypatch, tmp_path)
+
+        result = task.run_inference(pipeline, "Hello.")
+
+        assert fake.spoken == [str(folder / "voices" / "af_heart.pt")]
+        assert result["sampling_rate"] == 24000
+
+    def test_single_voice_name(self, monkeypatch, tmp_path):
+        task, pipeline, fake, folder = self._load(monkeypatch, tmp_path)
+
+        task.run_inference(pipeline, "Hello.", voice="am_michael")
+
+        assert fake.spoken == [str(folder / "voices" / "am_michael.pt")]
+
+    def test_blend(self, monkeypatch, tmp_path):
+        task, pipeline, fake, folder = self._load(monkeypatch, tmp_path)
+
+        task.run_inference(pipeline, "Hello.", voice="af_bella,af_nicole")
+
+        voices = folder / "voices"
+        assert fake.spoken == [",".join([str(voices / "af_bella.pt"), str(voices / "af_nicole.pt")])]
+
+    def test_explicit_pt_paths_are_kept(self, monkeypatch, tmp_path):
+        task, pipeline, fake, folder = self._load(monkeypatch, tmp_path)
+        custom = tmp_path / "my_voice.pt"
+        custom.write_text("")
+
+        task.run_inference(pipeline, "Hello.", voice=str(custom))
+        task.run_inference(pipeline, "Hello.", voice=f"af_bella,{custom}")
+
+        assert fake.spoken == [str(custom), f"{folder / 'voices' / 'af_bella.pt'},{custom}"]
+
+    def test_unknown_voice_at_inference(self, monkeypatch, tmp_path):
+        from hftool.utils.errors import HFToolError
+
+        task, pipeline, fake, _folder = self._load(monkeypatch, tmp_path)
+
+        with pytest.raises(HFToolError, match="nope") as excinfo:
+            task.run_inference(pipeline, "Hello.", voice="nope")
+
+        assert "af_bella" in excinfo.value.suggestion
+        assert "am_michael" in excinfo.value.suggestion
+        assert fake.spoken == []
+
+    def test_check_voice_known(self, monkeypatch, tmp_path):
+        task, pipeline, fake, folder = self._load(monkeypatch, tmp_path)
+
+        task.check_voice(pipeline, "af_bella")
+
+        assert fake.loaded == [str(folder / "voices" / "af_bella.pt")]
+
+    def test_check_voice_unknown(self, monkeypatch, tmp_path):
+        from hftool.utils.errors import HFToolError
+
+        task, pipeline, fake, _folder = self._load(monkeypatch, tmp_path)
+
+        with pytest.raises(HFToolError, match="nope") as excinfo:
+            task.check_voice(pipeline, "nope")
+
+        assert "af_bella" in excinfo.value.suggestion
+        assert "am_michael" in excinfo.value.suggestion
+        assert fake.loaded == []
+
+    def test_comma_in_folder_path_passes_loaded_pack(self, monkeypatch, tmp_path):
+        from hftool.tasks.text_to_speech import TextToSpeechTask
+
+        _install_fake_kokoro(monkeypatch)
+        folder = _kokoro_folder(tmp_path / "models,fast")
+        task = TextToSpeechTask(device="cpu")
+        pipeline = task.load_pipeline(str(folder))
+        loaded = []
+        monkeypatch.setattr(
+            TextToSpeechTask, "_load_kokoro_voice_pack", staticmethod(lambda paths: loaded.append(paths) or "PACK")
+        )
+
+        task.run_inference(pipeline, "Hello.", voice="af_bella,af_nicole")
+
+        voices = folder / "voices"
+        assert loaded == [[str(voices / "af_bella.pt"), str(voices / "af_nicole.pt")]]
+        assert pipeline["pipeline"].spoken == ["PACK"]
+
+    def test_existing_pt_path_is_kept(self, monkeypatch, tmp_path):
+        task, pipeline, fake, _folder = self._load(monkeypatch, tmp_path)
+        custom = tmp_path / "my_voice.pt"
+        custom.write_text("")
+
+        task.run_inference(pipeline, "Hello.", voice=str(custom))
+
+        assert fake.spoken == [str(custom)]
+
+    def test_bare_pt_name_resolves_to_folder_file(self, monkeypatch, tmp_path):
+        task, pipeline, fake, folder = self._load(monkeypatch, tmp_path)
+
+        task.run_inference(pipeline, "Hello.", voice="af_bella.pt")
+
+        assert fake.spoken == [str(folder / "voices" / "af_bella.pt")]
+
+    def test_missing_pt_path_is_reported(self, monkeypatch, tmp_path):
+        from hftool.utils.errors import HFToolError
+
+        task, pipeline, fake, _folder = self._load(monkeypatch, tmp_path)
+
+        with pytest.raises(HFToolError, match="voice file 'af_nope.pt' was not found") as excinfo:
+            task.run_inference(pipeline, "Hello.", voice="typo/af_nope.pt")
+
+        assert "existing file" in excinfo.value.suggestion
+        assert "af_bella, af_heart" in excinfo.value.suggestion
+        assert fake.spoken == []
+
+    def test_other_language_voice_prints_one_note(self, monkeypatch, tmp_path, capsys):
+        task, pipeline, _fake, _folder = self._load(monkeypatch, tmp_path)
+
+        task.run_inference(pipeline, "Hello.", voice="jf_alpha,jf_alpha,af_heart")
+
+        err = capsys.readouterr().err
+        assert err.count("Kokoro voice 'jf_alpha' is for another language than this pipeline ('a')") == 1
+        assert "af_heart" not in err
+
+    def test_matching_language_voice_prints_nothing(self, monkeypatch, tmp_path, capsys):
+        task, pipeline, _fake, _folder = self._load(monkeypatch, tmp_path)
+
+        task.run_inference(pipeline, "Hello.", voice="af_heart")
+
+        assert capsys.readouterr().err == ""
+
+    def test_explicit_pt_path_prints_no_language_note(self, monkeypatch, tmp_path, capsys):
+        task, pipeline, _fake, _folder = self._load(monkeypatch, tmp_path)
+        custom = tmp_path / "jf_custom.pt"
+        custom.write_text("")
+
+        task.run_inference(pipeline, "Hello.", voice=str(custom))
+
+        assert capsys.readouterr().err == ""
+
+    def test_pipeline_without_lang_code_prints_nothing(self, monkeypatch, tmp_path, capsys):
+        task, pipeline, fake, _folder = self._load(monkeypatch, tmp_path)
+        del fake.lang_code
+
+        task.run_inference(pipeline, "Hello.", voice="jf_alpha")
+
+        assert capsys.readouterr().err == ""
+
+    def test_unloadable_folder_voice_suggests_redownload(self, monkeypatch, tmp_path):
+        from hftool.utils.errors import HFToolError
+
+        task, pipeline, fake, folder = self._load(monkeypatch, tmp_path)
+
+        def broken(voice):
+            raise RuntimeError("truncated")
+
+        fake.load_voice = broken
+
+        for voice in ("af_bella", "af_bella.pt"):
+            with pytest.raises(HFToolError, match=f"'{voice}'") as excinfo:
+                task.check_voice(pipeline, voice)
+            assert "hftool download -t text-to-speech -m kokoro -f" in excinfo.value.suggestion
+            assert str(folder) not in str(excinfo.value)
+
+    def test_unloadable_explicit_pt_path_suggests_checking_the_file(self, monkeypatch, tmp_path):
+        from hftool.utils.errors import HFToolError
+
+        task, pipeline, fake, _folder = self._load(monkeypatch, tmp_path)
+        custom = tmp_path / "my_voice.pt"
+        custom.write_text("")
+
+        def broken(voice):
+            raise RuntimeError("truncated")
+
+        fake.load_voice = broken
+
+        with pytest.raises(HFToolError, match="my_voice.pt") as excinfo:
+            task.check_voice(pipeline, str(custom))
+
+        assert "voice file" in excinfo.value.suggestion
+        assert "download" not in excinfo.value.suggestion
+
+    def test_comma_in_folder_path_with_corrupt_voice_file_raises_hftool_error(self, monkeypatch, tmp_path):
+        from hftool.tasks.text_to_speech import TextToSpeechTask
+        from hftool.utils.errors import HFToolError
+
+        pytest.importorskip("torch")
+        _install_fake_kokoro(monkeypatch)
+        folder = _kokoro_folder(tmp_path / "models,fast")
+        (folder / "voices" / "af_bella.pt").write_bytes(b"not a torch file")
+        task = TextToSpeechTask(device="cpu")
+        pipeline = task.load_pipeline(str(folder))
+
+        with pytest.raises(HFToolError, match="'af_bella.pt' could not be loaded") as check_error:
+            task.check_voice(pipeline, "af_bella")
+        with pytest.raises(HFToolError, match="'af_bella.pt' could not be loaded"):
+            task.run_inference(pipeline, "Hello.", voice="af_bella")
+
+        assert "hftool download -t text-to-speech -m kokoro -f" in check_error.value.suggestion
+        assert str(folder) not in str(check_error.value)
+        assert pipeline["pipeline"].spoken == []
+
+    def test_voice_pack_loader_reports_a_missing_file(self, tmp_path):
+        from hftool.tasks.text_to_speech import TextToSpeechTask
+        from hftool.utils.errors import HFToolError
+
+        pytest.importorskip("torch")
+
+        with pytest.raises(HFToolError, match="'gone.pt' could not be loaded") as excinfo:
+            TextToSpeechTask._load_kokoro_voice_pack([str(tmp_path / "models,fast" / "gone.pt")])
+
+        assert "-m kokoro -f" in excinfo.value.suggestion

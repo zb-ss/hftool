@@ -73,7 +73,7 @@ Rules
      Paths B-D:   hftool -t tts -m kokoro -i "Hello from hftool" -o hello.wav --dry-run
 
 4. Offer me one small real run and wait for my yes. It downloads the Kokoro
-   text-to-speech model, about 300 MB. HFTOOL_AUTO_DOWNLOAD=1 answers hftool's
+   text-to-speech model, about 350 MB. HFTOOL_AUTO_DOWNLOAD=1 answers hftool's
    own download question, which you cannot answer without a terminal:
      Path A:      HFTOOL_AUTO_DOWNLOAD=1 hftool docker run -- -t tts -m kokoro -i "Hello from hftool" -o hello.wav
      Paths B-D:   HFTOOL_AUTO_DOWNLOAD=1 hftool -t tts -m kokoro -i "Hello from hftool" -o hello.wav
@@ -94,7 +94,7 @@ Rules
 | 1 | Reads the OS, GPUs, Docker, Python, pipx, ffmpeg and free disk space | No |
 | 2 | Installs hftool with pipx; on AMD Linux it pulls the 13 GB Docker image | Yes, for `sudo`, system packages and the image |
 | 3 | Runs a dry run: shows the model, download size and GPU without downloading | No |
-| 4 | Generates `hello.wav` with Kokoro (about 300 MB download) | Yes |
+| 4 | Generates `hello.wav` with Kokoro (about 350 MB download) | Yes |
 | 5 | Summarises what was installed and how to start hftool | No |
 
 ## Notes

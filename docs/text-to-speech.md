@@ -32,7 +32,7 @@ hftool -t tts -i "This will be saved as MP3." -o output.mp3
 
 | Model | Size | Speed | Voice Cloning | License | Best For |
 |-------|------|-------|---------------|---------|----------|
-| `kokoro` (default) | 0.3 GB | Very fast, runs on CPU | No | Apache 2.0 | Quick TTS, lightweight |
+| `kokoro` (default) | 0.33 GB | Very fast, runs on CPU | No | Apache 2.0 | Quick TTS, lightweight |
 | `phonon` | 0.21 GB | About 1 s per sentence on CPU | No | Apache 2.0 | Narration with a consistent catalog voice |
 | `ming-tts-0.5b` (experimental) | 3 GB | GPU (4.5 / 6 GB VRAM) | With a reference recording | MIT | Voice design and cloning |
 | `chatterbox` | 3 GB | Fast on GPU | Yes (zero-shot) | MIT | Professional voiceovers, cloning |
@@ -40,8 +40,15 @@ hftool -t tts -i "This will be saved as MP3." -o output.mp3
 | `bark` | 4.2 GB | Slower | No | — | Full Bark quality |
 | `mms-tts-eng` | 0.14 GB | Fast | No | — | Ultra-lightweight English |
 
-Chatterbox loads from the hftool models folder like every other catalog model, so it is downloaded once and asked
-for in the same way.
+Kokoro and Chatterbox load from the hftool models folder like every other catalog model. Each is downloaded once
+(`hftool download -t text-to-speech -m kokoro`), and nothing is fetched into the Hugging Face cache.
+
+Kokoro voices are the `voices/*.pt` files of that folder. `--voice` takes one name (`am_michael`), several names
+joined with commas to blend them (`af_bella,af_nicole`), or the path of a voice file ending in `.pt`. An unknown
+name stops the run and lists the voices in the folder.
+
+Outside the Docker images, Kokoro's text processing installs the spaCy model `en_core_web_sm` on first use, which
+needs network once. The Docker images include it.
 
 Set options after `--`: Kokoro takes `--voice` and `--speed`; Chatterbox takes
 `--voice_ref`, `--exaggeration`, `--cfg_weight` and `--temperature`.
