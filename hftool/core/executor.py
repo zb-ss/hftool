@@ -380,7 +380,8 @@ def execute_task(request: TaskRequest) -> TaskResult:
 
     try:
         from hftool.core.registry import get_task_config, TASK_ALIASES, raise_if_task_removed
-        from hftool.core.models import get_default_model_info, get_model_info
+        from hftool.core.models import get_default_model_info
+        from hftool.core.model_resolution import resolve_model_argument
         from hftool.core.download import (
             ensure_model_available,
             ensure_model_file_available,
@@ -440,6 +441,7 @@ def execute_task(request: TaskRequest) -> TaskResult:
         model_info = None
         pip_dependencies = None
         model_gated = False
+        model_is_local = False
 
         if model is None:
             model_info = get_default_model_info(resolved_task)
@@ -449,22 +451,21 @@ def execute_task(request: TaskRequest) -> TaskResult:
             pip_dependencies = model_info.pip_dependencies
             model_gated = getattr(model_info, 'gated', False)
         else:
-            if os.path.exists(model):
-                model_repo_id = model
+            resolved_model = resolve_model_argument(resolved_task, model)
+            model_info = resolved_model.info
+            model_is_local = resolved_model.is_local
+            model_repo_id = resolved_model.reference
+            if model_info is not None:
+                model_size = model_info.size_gb
+                model_name = model_info.name
+                pip_dependencies = model_info.pip_dependencies
+                model_gated = getattr(model_info, 'gated', False)
+            elif model_is_local:
                 model_size = 0
-                model_name = os.path.basename(model)
+                model_name = os.path.basename(model_repo_id)
             else:
-                try:
-                    model_info = get_model_info(resolved_task, model)
-                    model_repo_id = model_info.repo_id
-                    model_size = model_info.size_gb
-                    model_name = model_info.name
-                    pip_dependencies = model_info.pip_dependencies
-                    model_gated = getattr(model_info, 'gated', False)
-                except ValueError:
-                    model_repo_id = model
-                    model_size = 5.0
-                    model_name = model.split("/")[-1] if "/" in model else model
+                model_size = 5.0
+                model_name = model.split("/")[-1] if "/" in model else model
 
         # Select using live free VRAM before any download or pipeline load.
         # Multi-GPU remains an explicit request and is evaluated by Accelerate.
@@ -502,7 +503,7 @@ def execute_task(request: TaskRequest) -> TaskResult:
                     )
 
         # Ensure model is available
-        if not os.path.exists(model_repo_id):
+        if not model_is_local:
             download_callback = _download_progress_callback(request.progress_callback, model_repo_id)
 
             model_path = ensure_model_available(

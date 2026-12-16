@@ -30,6 +30,15 @@ def _isolate_placement_env():
                 os.environ[name] = value
 
 
+@pytest.fixture(autouse=True)
+def _reset_model_resolution_notes():
+    """Model-resolution notes print once per process; let every test see them again."""
+    from hftool.core.model_resolution import _reset_printed_notes
+
+    _reset_printed_notes()
+    yield
+
+
 def _is_local_host(host) -> bool:
     if isinstance(host, bytes):
         host = host.decode("ascii", "ignore")

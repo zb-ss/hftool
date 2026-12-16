@@ -35,6 +35,14 @@ hftool -t <task> -i <input> [-m <model>] [-o <output>] [-- model_args]
 `hftool run` is the subcommand form. It takes `-t`, `-m`, `-i`, `-o`, `-d`, `-g`, `--dtype`, `--seed`,
 `--interactive`, `--dry-run` and `--open/--no-open`.
 
+### Model names and local paths
+
+`-m` takes a catalog model name (see `hftool models -t <task>`), a Hugging Face repo id, or a local path.
+A catalog name always wins: `-m sdxl` uses the catalog model even when a file or folder called `sdxl` is in
+the current directory, and hftool prints a note to say so. To load a local model, write it as a path:
+`./sdxl`, `~/models/sdxl` or an absolute path. A name that matches no catalog model is loaded from disk
+when it exists there (with a note), and is otherwise treated as a Hugging Face repo id.
+
 ### Task aliases
 
 | Alias | Task |

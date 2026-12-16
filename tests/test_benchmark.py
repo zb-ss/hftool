@@ -150,3 +150,40 @@ class TestBenchmark:
             
             finally:
                 benchmark_module.get_benchmarks_file = original_func
+
+
+def test_run_benchmark_catalog_key_wins_over_local_folder(tmp_path, monkeypatch):
+    """A same-named local folder must not skip the catalog download."""
+    from hftool.core.benchmark import run_benchmark
+    from hftool.core.models import get_model_info
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "chatterbox").mkdir()
+    recorded = {}
+
+    def fake_ensure(**kwargs):
+        recorded.update(kwargs)
+        raise RuntimeError("stop")
+
+    monkeypatch.setattr("hftool.core.download.ensure_model_available", fake_ensure)
+
+    result = run_benchmark("text-to-speech", "chatterbox", device="cpu", verbose=False)
+
+    info = get_model_info("text-to-speech", "chatterbox")
+    assert result.success is False
+    assert recorded["repo_id"] == info.repo_id
+    assert recorded["revision"] == info.revision
+    assert recorded["ignore_patterns"] == info.ignore_patterns
+
+
+def test_run_benchmark_missing_explicit_path_returns_failed_result(tmp_path, monkeypatch):
+    """A missing explicit path is a failed BenchmarkResult, not a raised error."""
+    from hftool.core.benchmark import STANDARD_TEST_PARAMS, STANDARD_TEST_PROMPTS, run_benchmark
+
+    monkeypatch.chdir(tmp_path)
+    result = run_benchmark("text-to-speech", "./missing", device="cpu", verbose=False)
+
+    assert result.success is False
+    assert "Model path not found" in result.error
+    assert result.test_prompt == STANDARD_TEST_PROMPTS["text-to-speech"]
+    assert result.test_params == STANDARD_TEST_PARAMS["text-to-speech"]

@@ -346,7 +346,8 @@ def run_benchmark(
         BenchmarkResult
     """
     from datetime import datetime
-    from hftool.core.models import get_model_info, find_model_by_repo_id
+    from hftool.core.model_resolution import resolve_model_argument
+    from hftool.core.models import find_model_by_repo_id
     from hftool.core.registry import TASK_ALIASES, get_task_config, raise_if_task_removed
 
     # Before any model lookup: a removed task must never reach a download prompt.
@@ -355,37 +356,34 @@ def run_benchmark(
     # Resolve task alias
     resolved_task = TASK_ALIASES.get(task, task)
     
-    # Get model info
-    model_info = None
-    try:
-        model_info = get_model_info(resolved_task, model)
-        repo_id = model_info.repo_id
-    except ValueError:
-        # Try to find by repo_id
-        found = find_model_by_repo_id(model)
-        if found:
-            _, _, model_info = found
-            repo_id = model_info.repo_id
-        else:
-            # Assume it's a custom repo_id
-            repo_id = model
-            model_info = None
-    
     # Get test prompt and params
     test_prompt = custom_prompt if custom_prompt is not None else STANDARD_TEST_PROMPTS.get(resolved_task, "test")
     test_params = custom_params if custom_params is not None else STANDARD_TEST_PARAMS.get(resolved_task, {})
-    
+
     timestamp = datetime.utcnow().isoformat() + "Z"
-    
+
     if verbose:
         click.echo(f"Benchmarking {model} for {resolved_task}...")
-    
+
+    repo_id = model
     try:
+        # Catalog entry wins over a same-named local path; a missing explicit path raises HFToolError
+        resolved_model = resolve_model_argument(resolved_task, model)
+        model_info = resolved_model.info
+        repo_id = resolved_model.reference
+        model_is_local = resolved_model.is_local
+        if model_info is None and not model_is_local:
+            # A repo id registered under another task still counts as a catalog model
+            found = find_model_by_repo_id(model)
+            if found:
+                _, _, model_info = found
+                repo_id = model_info.repo_id
+
         # Import task handler
         from hftool.core.download import ensure_model_available
         
         # Ensure model is downloaded
-        if not os.path.exists(model):
+        if not model_is_local:
             if verbose:
                 click.echo("  Ensuring model is downloaded...")
             
@@ -400,7 +398,7 @@ def run_benchmark(
             )
             model_to_load = str(model_path)
         else:
-            model_to_load = model
+            model_to_load = repo_id
 
         adapter_path = None
         if model_info and model_info.adapter:
@@ -559,8 +557,14 @@ def run_benchmark(
             test_prompt=str(test_prompt),
             test_params=test_params,
             success=False,
-            error=str(e),
+            error=_benchmark_error_text(e),
         )
+
+
+def _benchmark_error_text(error: Exception) -> str:
+    """Error text for a failed benchmark; keeps the suggestion of a user-facing error."""
+    suggestion = getattr(error, "suggestion", None)
+    return f"{error} ({suggestion})" if suggestion else str(error)
 
 
 def get_benchmark_history(task: Optional[str] = None, model: Optional[str] = None) -> List[BenchmarkResult]:
