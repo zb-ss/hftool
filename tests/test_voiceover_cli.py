@@ -22,6 +22,7 @@ class TestVoiceoverCLI:
         )
         assert result.returncode == 0
         assert "voiceover" in result.stdout.lower()
+        assert "--regenerate" in result.stdout
         # Original options
         assert "--script" in result.stdout
         assert "--video" in result.stdout
@@ -122,3 +123,33 @@ class TestVoiceoverTTSModelValidation:
         assert result.exit_code == 1
         assert "isolated environment" in result.output
         assert calls == []
+
+
+class TestVoiceoverRegenerateFlag:
+    """--regenerate is passed through to VoiceoverTask."""
+
+    def _invoke(self, monkeypatch, extra_args):
+        from hftool.tasks.voiceover import VoiceoverTask
+
+        seen = []
+
+        def fake_run(self, script_path, output_path, **kwargs):
+            seen.append(self.regenerate)
+            return output_path
+
+        monkeypatch.setattr("hftool.cli.commands.setup.ensure_pytorch_ready", lambda: True)
+        monkeypatch.setattr(VoiceoverTask, "run", fake_run)
+        result = CliRunner().invoke(
+            voiceover_command, ["--script", "s.srt", "--output", "out.wav"] + extra_args
+        )
+        return result, seen
+
+    def test_flag_sets_regenerate(self, monkeypatch):
+        result, seen = self._invoke(monkeypatch, ["--regenerate"])
+        assert result.exit_code == 0, result.output
+        assert seen == [True]
+
+    def test_default_reuses_segments(self, monkeypatch):
+        result, seen = self._invoke(monkeypatch, [])
+        assert result.exit_code == 0, result.output
+        assert seen == [False]

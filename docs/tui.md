@@ -104,6 +104,8 @@ Choose a mode (Auto, Re-voice or From Script), then the video, script and output
 - TTS: Kokoro or Chatterbox. Chatterbox accepts a voice reference file.
 - Vision-language model (Auto mode): local, or online from Google Gemini or OpenAI.
 - Capture interval: automatic, or a fixed number of seconds.
+- Segments: reuse unchanged segments (default) or regenerate all. Segment audio is kept in `voiceover_segments` next
+  to the output between runs (see [voiceover.md](voiceover.md#reusing-segments)).
 - Auto and Re-voice show the script in an editor before speech is generated, with Continue, Save Script,
   Load Script, View Keyframes and Cancel.
 - JSON scripts loaded in From Script mode, and the Auto and Re-voice script editor, may set `voice` and

@@ -96,6 +96,32 @@ class TestMergeSegments:
             assert os.path.getsize(result) > 0
 
 
+class TestMergeSegmentsCommand:
+    def test_each_segment_input_is_declared_wav(self, tmp_path, monkeypatch):
+        from unittest.mock import MagicMock
+
+        from hftool.io import audio_mixer
+
+        paths = []
+        for i in range(2):
+            path = tmp_path / f"seg_{i + 1:03d}.wav"
+            path.write_bytes(b"x")
+            paths.append(str(path))
+        run = MagicMock(return_value=MagicMock(returncode=0, stderr=""))
+        monkeypatch.setattr(audio_mixer, "check_ffmpeg", lambda: None)
+        monkeypatch.setattr(audio_mixer.subprocess, "run", run)
+
+        audio_mixer.merge_segments(
+            [SegmentAudio(path=p, start_ms=i * 1000, segment_id=i + 1) for i, p in enumerate(paths)],
+            str(tmp_path / "out.wav"),
+        )
+
+        cmd = run.call_args[0][0]
+        for path in paths:
+            at = cmd.index(path)
+            assert cmd[at - 3 : at + 1] == ["-f", "wav", "-i", path]
+
+
 class TestMergeWithVideo:
     """Tests for merge_with_video function."""
 

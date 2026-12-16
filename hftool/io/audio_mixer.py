@@ -153,7 +153,9 @@ def merge_segments(
     filter_parts = []
 
     for i, seg in enumerate(segments):
-        inputs.extend(["-i", seg.path])
+        # Segments are WAV files written by hftool; naming the format means a reused file is never probed as
+        # anything else.
+        inputs.extend(["-f", "wav", "-i", seg.path])
         filter_parts.append(f"[{i}]adelay={seg.start_ms}|{seg.start_ms}[d{i}]")
 
     mix_inputs = "".join(f"[d{i}]" for i in range(len(segments)))
