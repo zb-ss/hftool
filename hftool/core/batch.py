@@ -4,7 +4,6 @@ Process multiple inputs from files or directories with parallel execution suppor
 """
 
 import json
-import os
 from pathlib import Path
 from typing import Optional, List, Dict, Any
 from dataclasses import dataclass, asdict
@@ -238,7 +237,8 @@ def process_batch(
     """
     import time
     from hftool.core.registry import get_task_config, TASK_ALIASES
-    from hftool.core.models import get_default_model_info, get_model_info
+    from hftool.core.models import get_default_model_info
+    from hftool.core.model_resolution import resolve_model_argument
     from hftool.core.download import ensure_model_available
     
     # Resolve task
@@ -246,19 +246,18 @@ def process_batch(
     task_config = get_task_config(resolved_task)
     
     # Get model info
+    model_is_local = False
     if model is None:
         model_info = get_default_model_info(resolved_task)
         model_repo_id = model_info.repo_id
     else:
-        try:
-            model_info = get_model_info(resolved_task, model)
-            model_repo_id = model_info.repo_id
-        except ValueError:
-            model_repo_id = model
-            model_info = None
-    
+        resolved_model = resolve_model_argument(resolved_task, model)
+        model_info = resolved_model.info
+        model_repo_id = resolved_model.reference
+        model_is_local = resolved_model.is_local
+
     # Ensure model is available
-    if not os.path.exists(model_repo_id):
+    if not model_is_local:
         model_path = ensure_model_available(
             repo_id=model_repo_id,
             size_gb=model_info.size_gb if model_info else 5.0,

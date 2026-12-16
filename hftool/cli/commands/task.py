@@ -57,7 +57,7 @@ def _apply_pinned_placement(model_info, resolved_task: str, preview, gpu: Option
     return device, os.environ.get("HFTOOL_CPU_OFFLOAD", "").lower()
 
 
-def _display_custom_preview(task: str, model_repo_id: str, device: str, dtype: Optional[str],
+def _display_custom_preview(task: str, model_repo_id: str, is_local: bool, device: str, dtype: Optional[str],
                             extra_kwargs: Dict[str, Any], output_json: bool) -> None:
     """Dry-run output for a model that has no catalog entry."""
     import json as json_module
@@ -66,7 +66,7 @@ def _display_custom_preview(task: str, model_repo_id: str, device: str, dtype: O
         "task": task,
         "model": model_repo_id,
         "catalog_status": "custom",
-        "download_status": "local" if os.path.exists(model_repo_id) else "unknown",
+        "download_status": "local" if is_local else "unknown",
         "device": device,
         "dtype": dtype,
         "inference_overrides": {key: value for key, value in extra_kwargs.items() if not key.startswith("_")},
@@ -232,7 +232,8 @@ def run_task_command(
 
         # Import here to avoid slow startup for --help
         from hftool.core.registry import get_task_config, TASK_ALIASES, raise_if_task_removed
-        from hftool.core.models import get_default_model_info, get_model_info
+        from hftool.core.models import get_default_model_info
+        from hftool.core.model_resolution import resolve_model_argument
         from hftool.core.download import ensure_model_available
         from hftool.core.config import Config
 
@@ -579,6 +580,7 @@ def run_task_command(
         model_info = None
         pip_dependencies = None
         model_gated = False
+        model_is_local = False
 
         if model is None:
             # Use default model
@@ -589,25 +591,22 @@ def run_task_command(
             pip_dependencies = model_info.pip_dependencies
             model_gated = getattr(model_info, 'gated', False)
         else:
-            # Check if model is a local path
-            if os.path.exists(model):
-                model_repo_id = model
+            resolved_model = resolve_model_argument(resolved_task, model)
+            model_info = resolved_model.info
+            model_is_local = resolved_model.is_local
+            model_repo_id = resolved_model.reference
+            if model_info is not None:
+                model_size = model_info.size_gb
+                model_name = model_info.name
+                pip_dependencies = model_info.pip_dependencies
+                model_gated = getattr(model_info, 'gated', False)
+            elif model_is_local:
                 model_size = 0
-                model_name = os.path.basename(model)
+                model_name = os.path.basename(model_repo_id)
             else:
-                # Try to find model info
-                try:
-                    model_info = get_model_info(resolved_task, model)
-                    model_repo_id = model_info.repo_id
-                    model_size = model_info.size_gb
-                    model_name = model_info.name
-                    pip_dependencies = model_info.pip_dependencies
-                    model_gated = getattr(model_info, 'gated', False)
-                except ValueError:
-                    # Not in registry - assume it's a HuggingFace repo_id
-                    model_repo_id = model
-                    model_size = 5.0  # Estimate
-                    model_name = model.split("/")[-1] if "/" in model else model
+                # Not in the catalog and not on disk: assume a Hugging Face repo id
+                model_size = 5.0  # Estimate
+                model_name = model.split("/")[-1] if "/" in model else model
 
         if verbose:
             click.echo(f"Using model: {model_repo_id}")
@@ -663,13 +662,15 @@ def run_task_command(
                 if verbose:
                     click.echo(f"GPU placement: {preview.gpu_message}")
         elif dry_run:
-            _display_custom_preview(resolved_task, model_repo_id, device, dtype, extra_kwargs, output_json)
+            _display_custom_preview(
+                resolved_task, model_repo_id, model_is_local, device, dtype, extra_kwargs, output_json
+            )
             return
         else:
             device = _resolve_pinned_gpu(None, gpu, device, multi_gpu)
 
         # Ensure model is available (prompts to download if needed)
-        if not os.path.exists(model_repo_id):
+        if not model_is_local:
             model_path = ensure_model_available(
                 repo_id=model_repo_id,
                 size_gb=model_size,

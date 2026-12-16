@@ -311,3 +311,50 @@ def test_process_batch_passes_catalog_patterns_to_the_download(monkeypatch, tmp_
     assert info.ignore_patterns
     assert captured["ignore_patterns"] == info.ignore_patterns
     assert captured["revision"] == info.revision
+
+
+def test_process_batch_catalog_repo_id_wins_over_same_shaped_local_folder(monkeypatch, tmp_path):
+    from hftool.core import batch
+    from hftool.core.models import get_model_info
+
+    info = get_model_info("text-to-speech", "chatterbox")
+    (tmp_path / info.repo_id).mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
+    captured = {}
+
+    def fake_ensure(**kwargs):
+        captured.update(kwargs)
+        return tmp_path
+
+    monkeypatch.setattr("hftool.core.download.ensure_model_available", fake_ensure)
+    monkeypatch.setattr(batch, "_make_item_runner", lambda *a, **kw: (lambda i, o: None))
+
+    batch.process_batch("tts", [], info.repo_id, "cpu", None, None, ".wav", {}, verbose=False)
+
+    assert captured["repo_id"] == info.repo_id
+    assert captured["revision"] == info.revision
+    assert captured["ignore_patterns"] == info.ignore_patterns
+
+
+def test_process_batch_explicit_local_path_skips_the_download(monkeypatch, tmp_path):
+    from hftool.core import batch
+
+    (tmp_path / "my-local-model").mkdir()
+    monkeypatch.chdir(tmp_path)
+    calls = []
+    loaded = []
+
+    monkeypatch.setattr(
+        "hftool.core.download.ensure_model_available", lambda **kw: calls.append(kw) or tmp_path
+    )
+
+    def fake_runner(*args, **kwargs):
+        loaded.append(args[3])
+        return lambda i, o: None
+
+    monkeypatch.setattr(batch, "_make_item_runner", fake_runner)
+
+    batch.process_batch("tts", [], "./my-local-model", "cpu", None, None, ".wav", {}, verbose=False)
+
+    assert calls == []
+    assert loaded == ["./my-local-model"]
