@@ -50,10 +50,10 @@ hftool -t i2i -m sdxl \
 
 **Supported models:**
 - `qwen-image-edit` (default, ~57 GB download) - Quality editing, character consistency, multi-image support
-- `flux2-klein-4b` (~23.7 GB download) - Four-step unified editing, Apache-2.0, 13/16 GB minimum/recommended VRAM
-- `flux2-klein-9b` (~29 GB download) - Gated four-step editing, non-commercial license
+- `flux2-klein-4b` (~14.9 GB download) - Four-step unified editing, Apache-2.0, 13/16 GB minimum/recommended VRAM
+- `flux2-klein-9b` (~32.3 GB download) - Gated four-step editing, non-commercial license
 - `flux2-klein` - Backward-compatible alias for `flux2-klein-9b`; use the explicit 4B name for the commercial model
-- `sdxl-refiner` (~6.2 GB download) - Fast refinement and subtle changes
+- `sdxl-refiner` (~5.7 GB download) - Fast refinement and subtle changes
 - `sdxl` (~6.5 GB download) - SDXL Base img2img for stronger style transfer
 
 **Input format:** JSON with `image` (path or list of paths) and `prompt` (edit description)

@@ -20,6 +20,9 @@ import click
 
 
 _REVISION_MARKER = ".hftool-revision"
+# Written when a download finished but the Hub would not tell its commit. It marks the folder complete, never
+# equals a pinned commit and reads as "installed revision unknown" to the update check.
+_UNKNOWN_REVISION = "unknown"
 
 
 def _revision_matches(model_path: Path, revision: Optional[str]) -> bool:
@@ -30,6 +33,11 @@ def _revision_matches(model_path: Path, revision: Optional[str]) -> bool:
         return (model_path / _REVISION_MARKER).read_text(encoding="utf-8").strip() == revision
     except OSError:
         return False
+
+
+def _snapshot_recorded(model_path: Path) -> bool:
+    """Whether a finished download recorded its revision here; the marker is written only after a download completes."""
+    return (model_path / _REVISION_MARKER).is_file()
 
 
 def _record_revision(model_path: Path, revision: Optional[str]) -> None:
@@ -44,7 +52,7 @@ def get_installed_revision(repo_id: str) -> Optional[str]:
         text = (get_model_path(repo_id) / _REVISION_MARKER).read_text(encoding="utf-8").strip()
     except OSError:
         return None
-    return text or None
+    return None if text in ("", _UNKNOWN_REVISION) else text
 
 
 def _resolve_head_revision(repo_id: str, token: Optional[str]) -> Optional[str]:
@@ -125,7 +133,8 @@ def is_model_downloaded(repo_id: str, revision: Optional[str] = None) -> bool:
         repo_id: HuggingFace repository ID
 
     Returns:
-        True if model exists locally with required config files
+        True if model exists locally with a config file, or (for repositories without one, such as
+        Chatterbox) with the revision marker a finished download leaves behind
     """
     model_path = get_model_path(repo_id)
 
@@ -140,9 +149,8 @@ def is_model_downloaded(repo_id: str, revision: Optional[str] = None) -> bool:
         if (model_path / config_file).exists():
             return True
 
-    # Directory exists but no config files = incomplete download
-    # Return False so it will be re-downloaded
-    return False
+    # No config file: only a finished download (revision marker present) counts; otherwise re-download
+    return _snapshot_recorded(model_path)
 
 
 def get_download_status(repo_id: str, revision: Optional[str] = None) -> str:
@@ -152,7 +160,8 @@ def get_download_status(repo_id: str, revision: Optional[str] = None) -> str:
         repo_id: HuggingFace repository ID
     
     Returns:
-        Status string: "downloaded", "partial", or "not downloaded"
+        Status string: "downloaded", "partial", or "not downloaded". A folder without a config file reads
+        "downloaded" when the revision marker of a finished download is present.
     """
     model_path = get_model_path(repo_id)
     
@@ -166,7 +175,9 @@ def get_download_status(repo_id: str, revision: Optional[str] = None) -> str:
     for config_file in config_files:
         if (model_path / config_file).exists():
             return "downloaded"
-    
+    if _snapshot_recorded(model_path):
+        return "downloaded"
+
     # Directory exists but may be incomplete
     try:
         if any(model_path.iterdir()):
@@ -201,6 +212,12 @@ def get_partial_downloads() -> List[Dict[str, str]]:
                 })
     
     return partial
+
+
+# Only ignore root-level documentation files
+# DO NOT ignore *.txt - tokenizers need merges.txt
+# DO NOT ignore *.safetensors.index.json - sharded models need these
+DEFAULT_IGNORE_PATTERNS = ("README.md", "LICENSE*", ".gitattributes")
 
 
 def get_hf_token() -> Optional[str]:
@@ -375,16 +392,7 @@ def download_model(
     model_path.parent.mkdir(parents=True, exist_ok=True)
 
     # Set up ignore patterns
-    patterns = list(ignore_patterns or [])
-    # Only ignore root-level documentation files
-    # DO NOT ignore *.txt - tokenizers need merges.txt
-    # DO NOT ignore *.safetensors.index.json - sharded models need these
-    default_ignores = [
-        "README.md",
-        "LICENSE*",
-        ".gitattributes",
-    ]
-    patterns.extend(default_ignores)
+    patterns = [*(ignore_patterns or []), *DEFAULT_IGNORE_PATTERNS]
 
     # Get authentication token for gated models
     token = get_hf_token()
@@ -412,6 +420,8 @@ def download_model(
         raise
 
     resolved_path = Path(downloaded_path)
+    # A finished download always leaves a marker, or folders without config files would read as partial forever.
+    revision = revision or _resolve_head_revision(repo_id, token) or _UNKNOWN_REVISION
     _record_revision(resolved_path, revision)
     _report_final_progress(model_path, expected_bytes, progress_callback)
     return resolved_path

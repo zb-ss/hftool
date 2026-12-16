@@ -57,6 +57,7 @@ def isolated_diffusion_runtime(monkeypatch):
         __version__="0.40.0",
         Flux2KleinPipeline=type("Flux2KleinPipeline", (_FakePipeline,), {}),
         SanaSprintPipeline=type("SanaSprintPipeline", (_FakePipeline,), {}),
+        StableDiffusionXLPipeline=type("StableDiffusionXLPipeline", (_RecordingPipeline,), {}),
         StableDiffusionXLImg2ImgPipeline=type("StableDiffusionXLImg2ImgPipeline", (_RecordingPipeline,), {}),
         QwenImagePipeline=type("QwenImagePipeline", (_AdapterPipeline,), {}),
         FlowMatchEulerDiscreteScheduler=_FakeScheduler,
@@ -304,3 +305,29 @@ def test_sharded_image_load_runs_without_hub_kernels(isolated_diffusion_runtime,
     import os
 
     assert os.environ["USE_HUB_KERNELS"] == "previous"
+
+
+@pytest.mark.parametrize(
+    "task, model_name, expected_class",
+    [
+        ("text-to-image", "sdxl", "StableDiffusionXLPipeline"),
+        ("image-to-image", "sdxl", "StableDiffusionXLImg2ImgPipeline"),
+        ("image-to-image", "sdxl-refiner", "StableDiffusionXLImg2ImgPipeline"),
+    ],
+)
+def test_sdxl_fp16_variant_reaches_from_pretrained(isolated_diffusion_runtime, task, model_name, expected_class):
+    import importlib
+
+    from hftool.core.executor import build_model_runtime_kwargs
+    from hftool.core.models import get_model_info
+
+    info = get_model_info(task, model_name)
+    load_kwargs, inference_kwargs = build_model_runtime_kwargs(info)
+    assert load_kwargs["variant"] == "fp16"
+    assert "variant" not in inference_kwargs
+
+    module = importlib.import_module("hftool.tasks." + task.replace("-", "_"))
+    pipeline = module.create_task(device="cpu").load_pipeline("/models/base", **load_kwargs)
+
+    assert type(pipeline).__name__ == expected_class
+    assert type(pipeline).last_kwargs["variant"] == "fp16"

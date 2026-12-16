@@ -182,3 +182,21 @@ def test_image_to_image_pipeline_classes_accept_an_image():
         checked += 1
     if not checked:
         pytest.skip("no image-to-image pipeline class available in the installed diffusers")
+
+
+def test_entries_sharing_a_repository_agree_on_what_is_downloaded():
+    """Entries with one repo_id download into one folder, so they must describe the same download."""
+    from hftool.core.models import MODEL_REGISTRY
+
+    groups = {}
+    for task, models in MODEL_REGISTRY.items():
+        for key, info in models.items():
+            groups.setdefault(info.repo_id, []).append((task, key, info))
+
+    for repo_id, entries in groups.items():
+        described = {
+            (tuple(sorted(info.ignore_patterns)), info.revision, info.load_defaults.get("variant"), info.size_gb)
+            for _, _, info in entries
+        }
+        names = [f"{task}/{key}" for task, key, _ in entries]
+        assert len(described) == 1, f"{repo_id} entries disagree: {names}"

@@ -33,12 +33,15 @@ hftool -t tts -i "This will be saved as MP3." -o output.mp3
 | Model | Size | Speed | Voice Cloning | License | Best For |
 |-------|------|-------|---------------|---------|----------|
 | `kokoro` (default) | 0.3 GB | Very fast, runs on CPU | No | Apache 2.0 | Quick TTS, lightweight |
-| `phonon` | 0.1 GB | About 1 s per sentence on CPU | No | Apache 2.0 | Narration with a consistent catalog voice |
+| `phonon` | 0.21 GB | About 1 s per sentence on CPU | No | Apache 2.0 | Narration with a consistent catalog voice |
 | `ming-tts-0.5b` (experimental) | 3 GB | GPU (4.5 / 6 GB VRAM) | With a reference recording | MIT | Voice design and cloning |
-| `chatterbox` | 2 GB | Fast on GPU | Yes (zero-shot) | MIT | Professional voiceovers, cloning |
+| `chatterbox` | 3 GB | Fast on GPU | Yes (zero-shot) | MIT | Professional voiceovers, cloning |
 | `bark-small` | 1.5 GB | Moderate | No | — | Sound effects, multi-language |
-| `bark` | 5 GB | Slower | No | — | Full Bark quality |
-| `mms-tts-eng` | 0.3 GB | Fast | No | — | Ultra-lightweight English |
+| `bark` | 4.2 GB | Slower | No | — | Full Bark quality |
+| `mms-tts-eng` | 0.14 GB | Fast | No | — | Ultra-lightweight English |
+
+Chatterbox loads from the hftool models folder like every other catalog model, so it is downloaded once and asked
+for in the same way.
 
 Set options after `--`: Kokoro takes `--voice` and `--speed`; Chatterbox takes
 `--voice_ref`, `--exaggeration`, `--cfg_weight` and `--temperature`.

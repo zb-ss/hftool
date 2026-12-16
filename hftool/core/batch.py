@@ -265,6 +265,8 @@ def process_batch(
             task_name=resolved_task,
             model_name=model or "default",
             gated=getattr(model_info, 'gated', False) if model_info else False,
+            revision=model_info.revision if model_info else None,
+            ignore_patterns=model_info.ignore_patterns if model_info else None,
         )
         model_to_load = str(model_path)
     else:

@@ -1,5 +1,9 @@
 """Tests for TTS model registration and configuration."""
 
+from pathlib import Path
+
+import pytest
+
 
 
 class TestTTSModelRegistry:
@@ -51,7 +55,7 @@ class TestTTSModelRegistry:
     def test_chatterbox_has_pip_dependencies(self):
         from hftool.core.models import MODEL_REGISTRY
         chatterbox = MODEL_REGISTRY["text-to-speech"]["chatterbox"]
-        assert "chatterbox-tts" in chatterbox.pip_dependencies
+        assert "chatterbox-tts>=0.1.2" in chatterbox.pip_dependencies
 
     def test_kokoro_has_pip_dependencies(self):
         from hftool.core.models import MODEL_REGISTRY
@@ -287,3 +291,82 @@ class TestSeedIsNotForwardedToTransformers:
         consume_seed(kwargs)
         assert torch.equal(first, torch.rand(3))
         assert kwargs == {"other": 1}
+
+
+def _install_fake_chatterbox(monkeypatch):
+    """Put fake perth and chatterbox modules in sys.modules; return the list of from_local calls."""
+    import sys
+    import types
+
+    calls = []
+
+    class FakeChatterboxTTS:
+        sr = 24000
+
+        def __init__(self):
+            self.conds = "builtin"
+
+        @classmethod
+        def from_local(cls, ckpt_dir, device):
+            calls.append((ckpt_dir, device))
+            return cls()
+
+        @classmethod
+        def from_pretrained(cls, *args, **kwargs):
+            raise AssertionError("from_pretrained must not be used")
+
+    perth = types.ModuleType("perth")
+    perth.PerthImplicitWatermarker = object()
+    perth.DummyWatermarker = object()
+    package = types.ModuleType("chatterbox")
+    tts_module = types.ModuleType("chatterbox.tts")
+    tts_module.ChatterboxTTS = FakeChatterboxTTS
+    package.tts = tts_module
+    monkeypatch.setitem(sys.modules, "perth", perth)
+    monkeypatch.setitem(sys.modules, "chatterbox", package)
+    monkeypatch.setitem(sys.modules, "chatterbox.tts", tts_module)
+    monkeypatch.setattr("hftool.utils.deps.check_dependency", lambda *a, **k: None)
+    monkeypatch.setattr("hftool.core.device.configure_rocm_env", lambda *a, **k: None)
+    monkeypatch.setattr("hftool.core.device.detect_device", lambda *a, **k: "cpu")
+    return calls
+
+
+class TestChatterboxLoadsFromCatalogFolder:
+    def test_loads_the_local_folder(self, monkeypatch, tmp_path):
+        from hftool.tasks.text_to_speech import TextToSpeechTask
+
+        calls = _install_fake_chatterbox(monkeypatch)
+        folder = tmp_path / "ResembleAI--chatterbox"
+        folder.mkdir()
+
+        pipeline = TextToSpeechTask(device="cpu").load_pipeline(str(folder), voice_ref="voice.wav")
+
+        assert calls == [(Path(folder), "cpu")]
+        assert pipeline["type"] == "chatterbox"
+        assert pipeline["model"].conds == "builtin"
+        assert pipeline["voice_ref"] == "voice.wav"
+
+    def test_a_repo_id_is_not_a_folder(self, monkeypatch):
+        from hftool.tasks.text_to_speech import TextToSpeechTask
+        from hftool.utils.errors import HFToolError
+
+        calls = _install_fake_chatterbox(monkeypatch)
+        with pytest.raises(HFToolError):
+            TextToSpeechTask(device="cpu").load_pipeline("ResembleAI/chatterbox")
+        assert calls == []
+
+    def test_a_folder_missing_a_loader_file_is_reported(self, monkeypatch, tmp_path):
+        from hftool.tasks.text_to_speech import TextToSpeechTask
+        from hftool.utils.errors import HFToolError
+
+        _install_fake_chatterbox(monkeypatch)
+        import chatterbox.tts as tts_module
+
+        def missing_file(cls, ckpt_dir, device):
+            raise FileNotFoundError("ve.safetensors")
+
+        monkeypatch.setattr(tts_module.ChatterboxTTS, "from_local", classmethod(missing_file))
+        folder = tmp_path / "ResembleAI--chatterbox"
+        folder.mkdir()
+        with pytest.raises(HFToolError, match="incomplete"):
+            TextToSpeechTask(device="cpu").load_pipeline(str(folder))

@@ -38,7 +38,7 @@ repo_id = "organization/model-name"
 revision = "<full commit hash on the Hugging Face Hub>"
 name = "Your Model"
 model_type = "diffusers"          # diffusers, transformers or custom
-size_gb = 9.7                     # download size after the ignore patterns
+size_gb = 9.7                     # download size after the ignore patterns, in GiB (bytes / 1024^3)
 default = false
 description = "One line shown in `hftool models`"
 status = "standard"               # recommended, standard, legacy or experimental
@@ -61,10 +61,16 @@ ignore the input image. A catalog test enforces this against `IMAGE_CONDITIONED_
 
 Pin `revision` to a commit so every user downloads the same files.
 
+Add `ignore_patterns` for weight copies the loader does not read (never patterns that remove the only weights).
+Entries that share a `repo_id` must use the same `revision`, `ignore_patterns`, load `variant` and `size_gb`; a catalog
+test enforces it. `python scripts/check_catalog_downloads.py --model your-model --list-files` (needs network) shows what
+would be downloaded, the computed size and any missing loader files.
+
 ### Step 2: Test Your Model
 
 ```bash
 pytest tests/test_model_catalog.py -q     # catalog validation
+python scripts/check_catalog_downloads.py --model your-model --list-files   # needs network
 hftool models -t text-to-image            # the model is listed
 hftool -t t2i -m your-model -i "A test prompt" --dry-run
 hftool -t t2i -m your-model -i "A test prompt" -o test.png

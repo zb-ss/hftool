@@ -83,7 +83,7 @@ with_tts = [
 
 # Chatterbox TTS (voice cloning, emotion control)
 with_tts_chatterbox = [
-    "chatterbox-tts",
+    "chatterbox-tts>=0.1.2",
     "soundfile>=0.12.0",
 ]
 

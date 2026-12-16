@@ -40,6 +40,11 @@ hftool download -t t2i -f                     # download again
 Interrupted downloads resume. For models with an adapter, such as `qwen-image-2512-lightning`,
 hftool downloads the base model and the one declared adapter file.
 
+Catalog models download only the files hftool loads. Duplicate weight formats (Flax, TensorFlow, ONNX, OpenVINO),
+single-file checkpoints next to a Diffusers layout and original-release checkpoints are skipped. SDXL downloads and
+loads the fp16 weights. A model downloaded with an earlier version keeps its extra files and still works. Delete it and
+download it again to free the space.
+
 hftool asks before downloading a missing model, natively and in Docker (`hftool docker run` and the TUI).
 Set `HFTOOL_AUTO_DOWNLOAD=1`, or `auto_download = true` in the user config, to skip the question. A run without a
 terminal cannot ask: it stops with an error unless auto-download is on or the model was downloaded first.
