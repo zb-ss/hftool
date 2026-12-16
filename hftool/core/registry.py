@@ -173,7 +173,7 @@ TASK_REGISTRY: Dict[str, TaskConfig] = {
         output_type="text",
         required_deps=["transformers", "torch"],
         default_models=[
-            "distilbert-base-uncased-finetuned-sst-2-english",
+            "distilbert/distilbert-base-uncased-finetuned-sst-2-english",
         ],
         description="Classify text into categories",
     ),

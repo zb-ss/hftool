@@ -46,8 +46,8 @@ fetched first.
 |------------|----------|
 | `whisper-large-v3` (default) | 3.1 GB |
 | `whisper-large-v3-turbo` | 1.6 GB |
-| `whisper-medium` | 1.5 GB |
-| `whisper-small` | 0.5 GB |
-| `whisper-base` | 0.15 GB |
+| `whisper-medium` | 2.8 GB |
+| `whisper-small` | 0.9 GB |
+| `whisper-base` | 0.27 GB |
 
 To replace the narration of a video, see [re-voice](voiceover.md#re-voice).

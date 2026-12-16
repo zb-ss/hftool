@@ -314,3 +314,53 @@ class TestEmotionZeroRoundTrip:
             assert payload[0]["emotion"] == 0
             assert payload[1]["emotion"] == 0.0
             assert "emotion" not in payload[2]
+
+
+class TestChatterboxVoiceoverLoad:
+    def test_loads_the_catalog_folder_with_the_entry_patterns(self, monkeypatch, tmp_path):
+        import sys
+        import types
+        from pathlib import Path
+
+        from hftool.core.models import MODEL_REGISTRY
+
+        from_local_calls = []
+
+        class FakeChatterboxTTS:
+            sr = 24000
+            conds = "builtin"
+
+            @classmethod
+            def from_local(cls, ckpt_dir, device):
+                from_local_calls.append((ckpt_dir, device))
+                return cls()
+
+        perth = types.ModuleType("perth")
+        perth.PerthImplicitWatermarker = object()
+        perth.DummyWatermarker = object()
+        package = types.ModuleType("chatterbox")
+        tts_module = types.ModuleType("chatterbox.tts")
+        tts_module.ChatterboxTTS = FakeChatterboxTTS
+        package.tts = tts_module
+        monkeypatch.setitem(sys.modules, "perth", perth)
+        monkeypatch.setitem(sys.modules, "chatterbox", package)
+        monkeypatch.setitem(sys.modules, "chatterbox.tts", tts_module)
+        monkeypatch.setattr("hftool.utils.deps.check_dependency", lambda *a, **k: None)
+        monkeypatch.setattr("hftool.core.device.configure_rocm_env", lambda *a, **k: None)
+
+        folder = tmp_path / "ResembleAI--chatterbox"
+        folder.mkdir()
+        recorded = {}
+
+        def fake_ensure(**kwargs):
+            recorded.update(kwargs)
+            return folder
+
+        monkeypatch.setattr("hftool.core.download.ensure_model_available", fake_ensure)
+
+        task = VoiceoverTask(device="cpu", tts_model="chatterbox")
+        task._load_tts()
+
+        assert recorded["auto_download"] is False
+        assert recorded["ignore_patterns"] == MODEL_REGISTRY["text-to-speech"]["chatterbox"].ignore_patterns
+        assert from_local_calls == [(Path(folder), "cpu")]

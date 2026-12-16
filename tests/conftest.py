@@ -1,8 +1,11 @@
 """Shared test fixtures: placement env isolation and an offline guard."""
 
+import importlib.util
 import ipaddress
 import os
 import socket
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -86,3 +89,14 @@ def _block_network(monkeypatch):
     monkeypatch.undo()
     if blocked:
         pytest.fail("Unit test reached the network: " + ", ".join(blocked), pytrace=False)
+
+
+@pytest.fixture(scope="session")
+def catalog_download_check():
+    """Load the maintainer script scripts/check_catalog_downloads.py as a module."""
+    path = Path(__file__).resolve().parents[1] / "scripts" / "check_catalog_downloads.py"
+    spec = importlib.util.spec_from_file_location("check_catalog_downloads", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # dataclasses resolve their module through sys.modules
+    spec.loader.exec_module(module)
+    return module

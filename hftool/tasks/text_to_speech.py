@@ -6,6 +6,7 @@ Supports Kokoro, Phonon, Ming, Chatterbox, Bark, and MMS-TTS.
 import os
 import re
 import subprocess
+from pathlib import Path
 from typing import Any, Dict, Optional
 from hftool.tasks.base import BaseTask, TextInputMixin, consume_seed
 from hftool.io.output_handler import save_audio
@@ -163,7 +164,7 @@ class TextToSpeechTask(TextInputMixin, BaseTask):
         elif model_type == "ming":
             return self._load_ming(model, device, **kwargs)
         elif model_type == "chatterbox":
-            return self._load_chatterbox(device, **kwargs)
+            return self._load_chatterbox(model, device, **kwargs)
         elif model_type == "glmtts":
             return self._load_glmtts(model)
         else:
@@ -276,10 +277,17 @@ class TextToSpeechTask(TextInputMixin, BaseTask):
 
             module.forward = forward_in_float32
 
-    def _load_chatterbox(self, device: str, **kwargs) -> Dict[str, Any]:
-        """Load Chatterbox TTS model."""
+    def _load_chatterbox(self, model: str, device: str, **kwargs) -> Dict[str, Any]:
+        """Load Chatterbox TTS from its downloaded catalog folder, so nothing goes to the Hub cache."""
         from hftool.utils.deps import check_dependency
-        check_dependency("chatterbox", extra="with_tts_chatterbox", pip_name="chatterbox-tts")
+        check_dependency("chatterbox", extra="with_tts_chatterbox", pip_name="chatterbox-tts>=0.1.2")
+
+        if not os.path.isdir(model):
+            raise HFToolError(
+                f"Chatterbox loads from its downloaded model folder, which was not found: {sanitize_path(model)}",
+                suggestion="Download it first: hftool download -t text-to-speech -m chatterbox",
+                sanitize=False,
+            )
 
         from hftool.core.device import configure_rocm_env
         configure_rocm_env()
@@ -293,14 +301,22 @@ class TextToSpeechTask(TextInputMixin, BaseTask):
 
         from chatterbox.tts import ChatterboxTTS
 
-        model = ChatterboxTTS.from_pretrained(device=device)
-        self._sample_rate = model.sr
+        try:
+            tts = ChatterboxTTS.from_local(Path(model), device)
+        except FileNotFoundError as exc:
+            raise HFToolError(
+                f"The Chatterbox model folder is incomplete: {sanitize_path(model)}",
+                suggestion="Download it again: hftool download -t text-to-speech -m chatterbox -f",
+                original_error=exc,
+                sanitize=False,
+            ) from exc
+        self._sample_rate = tts.sr
 
         voice_ref = kwargs.get("voice_ref")
 
         return {
             "type": "chatterbox",
-            "model": model,
+            "model": tts,
             "device": device,
             "voice_ref": voice_ref,
         }

@@ -162,6 +162,9 @@ size_gb = 6.5
 default = false
 description = "Legacy ecosystem option for SDXL LoRAs and tooling"
 status = "legacy"
+# Only the fp16 Diffusers components are downloaded; full-precision copies, single-file checkpoints and the
+# Flax, ONNX and OpenVINO exports are skipped.
+ignore_patterns = ["sd_xl_*.safetensors", "*/diffusion_pytorch_model.safetensors", "*/model.safetensors", "vae_1_0/*", "vae_decoder/*", "vae_encoder/*", "*.msgpack", "*.onnx", "*.onnx_data", "*/openvino_model.*"]
 license = "CreativeML Open RAIL++-M"
 commercial_use = true
 min_vram_gb = 8.0
@@ -169,6 +172,9 @@ recommended_vram_gb = 12.0
 dtype = "float16"
 pipeline_class = "StableDiffusionXLPipeline"
 use_case = "legacy LoRA compatibility"
+
+[tasks."text-to-image".models."sdxl".load]
+variant = "fp16"
 
 [tasks."text-to-image".models."sdxl".inference]
 num_inference_steps = 30
@@ -180,10 +186,12 @@ width = 1024
 repo_id = "black-forest-labs/FLUX.1-schnell"
 name = "FLUX.1 Schnell"
 model_type = "diffusers"
-size_gb = 23.0
+size_gb = 31.4
 default = false
 description = "Legacy FLUX.1 ecosystem option for fast 4-step generation"
 status = "legacy"
+# Single-file checkpoint and VAE next to the Diffusers layout; the pipeline loads the component folders.
+ignore_patterns = ["flux1-*.safetensors", "ae.safetensors"]
 license = "Apache-2.0"
 commercial_use = true
 min_vram_gb = 24.0
@@ -202,10 +210,12 @@ width = 1024
 repo_id = "black-forest-labs/FLUX.1-dev"
 name = "FLUX.1 Dev"
 model_type = "diffusers"
-size_gb = 23.0
+size_gb = 31.4
 default = false
 description = "Legacy gated FLUX.1 quality model and LoRA base"
 status = "legacy"
+# Single-file checkpoint and VAE next to the Diffusers layout; the pipeline loads the component folders.
+ignore_patterns = ["flux1-*.safetensors", "ae.safetensors"]
 license = "FLUX.1-dev Non-Commercial"
 commercial_use = false
 gated = true
@@ -251,10 +261,12 @@ repo_id = "black-forest-labs/FLUX.2-klein-4B"
 revision = "e7b7dc27f91deacad38e78976d1f2b499d76a294"
 name = "FLUX.2 Klein 4B"
 model_type = "diffusers"
-size_gb = 23.7
+size_gb = 14.9
 default = false
 description = "Low-step unified generation and editing for consumer GPUs"
 status = "recommended"
+# Single-file checkpoint next to the Diffusers layout; the pipeline loads the component folders.
+ignore_patterns = ["flux-2-klein-4b.safetensors"]
 license = "Apache-2.0"
 commercial_use = true
 min_vram_gb = 13.0
@@ -372,10 +384,12 @@ repo_id = "black-forest-labs/FLUX.2-klein-4B"
 revision = "e7b7dc27f91deacad38e78976d1f2b499d76a294"
 name = "FLUX.2 Klein 4B"
 model_type = "diffusers"
-size_gb = 23.7
+size_gb = 14.9
 default = false
 description = "Commercial-friendly multi-reference editing on consumer GPUs"
 status = "recommended"
+# Single-file checkpoint next to the Diffusers layout; the pipeline loads the component folders.
+ignore_patterns = ["flux-2-klein-4b.safetensors"]
 license = "Apache-2.0"
 commercial_use = true
 min_vram_gb = 13.0
@@ -396,10 +410,12 @@ repo_id = "black-forest-labs/FLUX.2-klein-9B"
 revision = "92196c8e11f7b6cf2b7493e037d8c5345c559216"
 name = "FLUX.2 Klein 9B"
 model_type = "diffusers"
-size_gb = 29.0
+size_gb = 32.3
 default = false
 description = "Gated non-commercial FLUX.2 generation and multi-reference editing"
 status = "standard"
+# Single-file checkpoint next to the Diffusers layout; the pipeline loads the component folders.
+ignore_patterns = ["flux-2-klein-9b.safetensors"]
 license = "FLUX Non-Commercial"
 commercial_use = false
 min_vram_gb = 29.0
@@ -419,10 +435,12 @@ guidance_scale = 1.0
 repo_id = "stabilityai/stable-diffusion-xl-refiner-1.0"
 name = "SDXL Refiner"
 model_type = "diffusers"
-size_gb = 6.2
+size_gb = 5.7
 default = false
 description = "SDXL refiner for img2img enhancement and style transfer"
 status = "legacy"
+# Only the fp16 Diffusers components are downloaded; full-precision copies and single-file checkpoints are skipped.
+ignore_patterns = ["sd_xl_*.safetensors", "*/diffusion_pytorch_model.safetensors", "*/model.safetensors", "vae_1_0/*"]
 license = "CreativeML Open RAIL++-M"
 commercial_use = true
 min_vram_gb = 8.0
@@ -430,6 +448,9 @@ recommended_vram_gb = 12.0
 dtype = "float16"
 use_case = "legacy SDXL refinement"
 pipeline_class = "StableDiffusionXLImg2ImgPipeline"
+
+[tasks."image-to-image".models."sdxl-refiner".load]
+variant = "fp16"
 
 [tasks."image-to-image".models."sdxl-refiner".inference]
 num_inference_steps = 30
@@ -444,6 +465,9 @@ size_gb = 6.5
 default = false
 description = "SDXL base model for stronger style transfer"
 status = "legacy"
+# Only the fp16 Diffusers components are downloaded; full-precision copies, single-file checkpoints and the
+# Flax, ONNX and OpenVINO exports are skipped.
+ignore_patterns = ["sd_xl_*.safetensors", "*/diffusion_pytorch_model.safetensors", "*/model.safetensors", "vae_1_0/*", "vae_decoder/*", "vae_encoder/*", "*.msgpack", "*.onnx", "*.onnx_data", "*/openvino_model.*"]
 license = "CreativeML Open RAIL++-M"
 commercial_use = true
 min_vram_gb = 8.0
@@ -451,6 +475,9 @@ recommended_vram_gb = 12.0
 dtype = "float16"
 use_case = "legacy SDXL LoRAs"
 pipeline_class = "StableDiffusionXLImg2ImgPipeline"
+
+[tasks."image-to-image".models."sdxl".load]
+variant = "fp16"
 
 [tasks."image-to-image".models."sdxl".inference]
 num_inference_steps = 30
@@ -659,7 +686,7 @@ repo_id = "gradium/phonon-31m-en"
 revision = "92741c5b07d085ff840e26fea8ce43110b87852f"
 name = "Phonon 31M English"
 model_type = "custom"
-size_gb = 0.1
+size_gb = 0.21
 default = false
 description = "Small English TTS with a large voice catalog; fast on CPU (31M params, Apache 2.0)"
 status = "standard"
@@ -699,11 +726,14 @@ temperature = 0.0
 repo_id = "ResembleAI/chatterbox"
 name = "Chatterbox TTS"
 model_type = "custom"
-size_gb = 2.0
+size_gb = 3.0
 default = false
 description = "Voice-cloning TTS with emotion control (0.5B, MIT)"
 status = "standard"
-dependencies = ["chatterbox-tts"]
+dependencies = ["chatterbox-tts>=0.1.2"]
+# Only the English checkpoint files the loader reads are downloaded (ve, t3_cfg, s3gen as
+# .safetensors, tokenizer.json, conds.pt); multilingual, v3 and .pt duplicates are skipped.
+ignore_patterns = ["t3_23lang*", "t3_mtl*", "*_v3.*", "s3gen.pt", "t3_cfg.pt", "ve.pt", "*mtl*.json", "Cangjie5_TC.json"]
 
 [tasks."text-to-speech".models."chatterbox".inference]
 sample_rate = 24000
@@ -724,19 +754,23 @@ status = "standard"
 repo_id = "suno/bark"
 name = "Bark"
 model_type = "transformers"
-size_gb = 5.0
+size_gb = 4.2
 default = false
 description = "Suno Bark TTS (full quality)"
 status = "standard"
+# Original Bark package checkpoints; the transformers pipeline reads pytorch_model.bin.
+ignore_patterns = ["*.pt"]
 
 [tasks."text-to-speech".models."mms-tts-eng"]
 repo_id = "facebook/mms-tts-eng"
 name = "MMS-TTS English"
 model_type = "transformers"
-size_gb = 0.3
+size_gb = 0.14
 default = false
 description = "Facebook's multilingual TTS (English, lightweight)"
 status = "standard"
+# Pickle copy of the safetensors weights.
+ignore_patterns = ["*.bin"]
 
 [tasks."automatic-speech-recognition".models."whisper-large-v3"]
 repo_id = "openai/whisper-large-v3"
@@ -762,7 +796,7 @@ ignore_patterns = ["*.bin", "*.msgpack", "*.h5"]
 repo_id = "openai/whisper-medium"
 name = "Whisper Medium"
 model_type = "transformers"
-size_gb = 1.5
+size_gb = 2.8
 default = false
 description = "OpenAI Whisper medium (balanced)"
 status = "standard"
@@ -772,7 +806,7 @@ ignore_patterns = ["*.bin", "*.msgpack", "*.h5"]
 repo_id = "openai/whisper-small"
 name = "Whisper Small"
 model_type = "transformers"
-size_gb = 0.5
+size_gb = 0.9
 default = false
 description = "OpenAI Whisper small (fast)"
 status = "standard"
@@ -782,7 +816,7 @@ ignore_patterns = ["*.bin", "*.msgpack", "*.h5"]
 repo_id = "openai/whisper-base"
 name = "Whisper Base"
 model_type = "transformers"
-size_gb = 0.15
+size_gb = 0.27
 default = false
 description = "OpenAI Whisper base (lightweight)"
 status = "standard"
@@ -792,28 +826,34 @@ ignore_patterns = ["*.bin", "*.msgpack", "*.h5"]
 repo_id = "meta-llama/Llama-3.2-1B-Instruct"
 name = "Llama 3.2 (1B)"
 model_type = "transformers"
-size_gb = 2.5
+size_gb = 2.3
 default = true
 description = "Meta Llama 3.2 1B instruction-tuned"
 status = "standard"
+# Original Meta checkpoint folder; transformers reads the root safetensors.
+ignore_patterns = ["original/*"]
 
 [tasks."text-generation".models."llama-3.2-3b"]
 repo_id = "meta-llama/Llama-3.2-3B-Instruct"
 name = "Llama 3.2 (3B)"
 model_type = "transformers"
-size_gb = 6.5
+size_gb = 6.0
 default = false
 description = "Meta Llama 3.2 3B instruction-tuned"
 status = "standard"
+# Original Meta checkpoint folder; transformers reads the root safetensors.
+ignore_patterns = ["original/*"]
 
 [tasks."text-generation".models."mistral-7b"]
 repo_id = "mistralai/Mistral-7B-Instruct-v0.3"
 name = "Mistral 7B"
 model_type = "transformers"
-size_gb = 14.0
+size_gb = 13.5
 default = false
 description = "Mistral 7B instruction-tuned"
 status = "standard"
+# Consolidated single-file copy of the sharded safetensors weights.
+ignore_patterns = ["consolidated.safetensors"]
 
 [tasks."text-generation".models."qwen2.5-0.5b"]
 repo_id = "Qwen/Qwen2.5-0.5B-Instruct"
@@ -825,13 +865,15 @@ description = "Qwen 2.5 0.5B instruction-tuned"
 status = "standard"
 
 [tasks."text-classification".models."distilbert-sst2"]
-repo_id = "distilbert-base-uncased-finetuned-sst-2-english"
+repo_id = "distilbert/distilbert-base-uncased-finetuned-sst-2-english"
 name = "DistilBERT SST-2"
 model_type = "transformers"
-size_gb = 0.27
+size_gb = 0.25
 default = true
 description = "Sentiment analysis (positive/negative)"
 status = "standard"
+# Alternative framework exports and the pickle copy of the safetensors weights.
+ignore_patterns = ["*.msgpack", "*.h5", "*.ot", "flax_model*", "tf_model*", "*.bin", "onnx/*"]
 
 [tasks."summarization".models."bart-cnn"]
 repo_id = "facebook/bart-large-cnn"
@@ -884,19 +926,25 @@ ignore_patterns = ["*.msgpack", "*.h5", "*.ot", "flax_model*", "tf_model*"]
 repo_id = "google/vit-base-patch16-224"
 name = "ViT Base"
 model_type = "transformers"
-size_gb = 0.35
+size_gb = 0.32
 default = true
 description = "Vision Transformer for image classification"
 status = "standard"
+# Alternative framework exports and the pickle copy of the safetensors weights.
+ignore_patterns = ["*.msgpack", "*.h5", "*.ot", "flax_model*", "tf_model*", "*.bin"]
 
 [tasks."object-detection".models."detr-resnet-50"]
 repo_id = "facebook/detr-resnet-50"
 name = "DETR ResNet-50"
 model_type = "transformers"
-size_gb = 0.17
+size_gb = 0.16
 default = true
 description = "Object detection with DETR"
 status = "standard"
+# The ResNet-50 backbone is built with timm.
+dependencies = ["timm"]
+# Pickle copy of the safetensors weights.
+ignore_patterns = ["*.bin"]
 
 [tasks."vision-language".models."qwen3-vl-8b"]
 repo_id = "Qwen/Qwen3-VL-8B-Instruct"

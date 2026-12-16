@@ -290,3 +290,24 @@ class TestBatch:
         assert parsed_json["total"] == 2
         assert parsed_json["succeeded"] == 2
         assert len(parsed_json["results"]) == 2
+
+
+def test_process_batch_passes_catalog_patterns_to_the_download(monkeypatch, tmp_path):
+    from hftool.core import batch
+    from hftool.core.models import get_model_info
+
+    info = get_model_info("text-to-speech", "chatterbox")
+    captured = {}
+
+    def fake_ensure(**kwargs):
+        captured.update(kwargs)
+        return tmp_path
+
+    monkeypatch.setattr("hftool.core.download.ensure_model_available", fake_ensure)
+    monkeypatch.setattr(batch, "_make_item_runner", lambda *a, **kw: (lambda i, o: None))
+
+    batch.process_batch("tts", [], "chatterbox", "cpu", None, None, ".wav", {}, verbose=False)
+
+    assert info.ignore_patterns
+    assert captured["ignore_patterns"] == info.ignore_patterns
+    assert captured["revision"] == info.revision

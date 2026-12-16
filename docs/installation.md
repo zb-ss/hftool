@@ -16,7 +16,7 @@ Would you rather let a coding agent do it? See [Install with an AI agent](ai-age
 ## Requirements
 
 - Python 3.10 or newer (tested with 3.10 to 3.12) and [pipx](https://pipx.pypa.io/).
-- Disk space for models: from 0.2 GB to about 50 GB per model, stored in
+- Disk space for models: from 0.14 GB to over 100 GB per model, stored in
   `~/.hftool/models` (change it with `HFTOOL_MODELS_DIR`).
 - Docker path: Docker Engine that works without `sudo`, and about 13 GB for the image.
 - Native paths: `ffmpeg` on the host, for video output and MP3 audio.
