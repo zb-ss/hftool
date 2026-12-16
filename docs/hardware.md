@@ -54,7 +54,7 @@ The catalog sets a VRAM figure only for `ming-tts-0.5b`.
 
 | Model | Task | Size | Notes |
 |-------|------|------|-------|
-| `kokoro` | Text-to-speech | 0.3 | Default; runs on CPU |
+| `kokoro` | Text-to-speech | 0.33 | Default; runs on CPU |
 | `phonon` | Text-to-speech | 0.21 | Fast on CPU |
 | `ming-tts-0.5b` | Text-to-speech | 3 | Min 4.5, Rec 6; experimental |
 | `chatterbox` | Text-to-speech | 3 | Voice cloning |

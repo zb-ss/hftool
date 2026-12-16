@@ -74,6 +74,8 @@ BARK_KEEP = ["pytorch_model.bin", "config.json", "generation_config.json",
              "speaker_embeddings/en_speaker_0_semantic_prompt.npy"]
 LLAMA_KEEP = ["model.safetensors", "config.json", "generation_config.json", "tokenizer.json", "tokenizer_config.json"]
 SMALL_KEEP = ["model.safetensors", "config.json"]
+KOKORO_KEEP = ["config.json", "kokoro-v1_0.pth", "voices/af_heart.pt", "voices/am_michael.pt"]
+KOKORO_SKIP = ["samples/HEARME.wav", "eval/TTS_Arena-2025-02-26.jpeg", "VOICES.md"]
 CHATTERBOX_WEIGHTS = {"ve.safetensors", "t3_cfg.safetensors", "s3gen.safetensors", "conds.pt"}
 CHATTERBOX_SKIP = [
     "t3_mtl23ls_v3.safetensors", "t3_mtl23ls_v2.safetensors", "t3_23lang.safetensors",
@@ -94,6 +96,7 @@ CASES = [
     ("image-to-image", "flux2-klein-9b", ["flux-2-klein-9b.safetensors"], KLEIN_9B_KEEP),
     ("text-to-speech", "bark", ["text_2.pt", "coarse_2.pt", "fine_2.pt"], BARK_KEEP),
     ("text-to-speech", "chatterbox", CHATTERBOX_SKIP, [*CHATTERBOX_WEIGHTS, "tokenizer.json"]),
+    ("text-to-speech", "kokoro", KOKORO_SKIP, KOKORO_KEEP),
     ("text-to-speech", "mms-tts-eng", ["pytorch_model.bin"], ["model.safetensors", "config.json", "vocab.json"]),
     (
         "text-generation", "mistral-7b", ["consolidated.safetensors"],
@@ -170,3 +173,15 @@ def test_chatterbox_keeps_only_the_files_from_local_reads(catalog_download_check
     kept_weights = {path for path, _ in kept if path.endswith((".safetensors", ".pt", ".pth", ".bin"))}
     assert kept_weights == CHATTERBOX_WEIGHTS
     assert info.revision is None
+
+
+def test_kokoro_keeps_only_the_files_the_loader_reads(catalog_download_check):
+    from hftool.core.download import DEFAULT_IGNORE_PATTERNS
+    from hftool.core.models import MODEL_REGISTRY
+
+    info = MODEL_REGISTRY["text-to-speech"]["kokoro"]
+    files = [(path, size) for path, size in _load_file_lists()[info.repo_id]["files"]]
+    kept = catalog_download_check.filter_files(files, [*info.ignore_patterns, *DEFAULT_IGNORE_PATTERNS])
+    voices = {path for path, _ in files if path.startswith("voices/") and path.endswith(".pt")}
+    assert "voices/af_heart.pt" in voices
+    assert {path for path, _ in kept} == {"config.json", "kokoro-v1_0.pth", *voices}
