@@ -28,3 +28,14 @@ def test_auto_download_is_bare_passthrough_in_every_service():
     passthrough = [line for line in _code_lines() if line.strip() == "- HFTOOL_AUTO_DOWNLOAD"]
     assert len(services) == 3
     assert len(passthrough) == len(services)
+
+
+def test_input_literal_has_no_assignment():
+    assert not [line for line in _code_lines() if "HFTOOL_INPUT_LITERAL=" in line]
+
+
+def test_input_literal_is_bare_passthrough_in_every_service():
+    services = [line for line in _lines() if re.match(r"^  hftool-[a-z]+:$", line)]
+    passthrough = [line for line in _code_lines() if line.strip() == "- HFTOOL_INPUT_LITERAL"]
+    assert len(services) == 3
+    assert len(passthrough) == len(services)

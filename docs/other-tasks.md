@@ -12,6 +12,17 @@ does not exist is used as text, and a short note on stderr says so. Inside the
 Docker container only the working directory and the home directory are visible,
 so a path elsewhere is used as text. Image tasks take an image path.
 
+A script or service that passes text it did not write should turn the file lookup off, because a value that happens
+to be the path of a readable file would be read. `--input-literal`, or `HFTOOL_INPUT_LITERAL=1` in the environment,
+makes hftool use the `-i` value exactly as given: no file is read, no note is printed, and a value starting with `@`
+is not treated as a file reference. The flag only turns the mode on; to turn it off, unset the variable (or set it
+to `0`). Tasks that take an image, audio or video file ignore the setting. `hftool docker run` forwards the variable.
+
+```bash
+HFTOOL_INPUT_LITERAL=1 hftool -t text-classification -i "$UNTRUSTED_TEXT"
+hftool -t text-classification -i "$UNTRUSTED_TEXT" --input-literal
+```
+
 | Task | Models |
 |------|--------|
 | `text-generation` (`llm`) | `llama-3.2-1b` (default), `llama-3.2-3b`, `mistral-7b`, `qwen2.5-0.5b` |

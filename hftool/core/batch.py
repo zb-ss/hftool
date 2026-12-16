@@ -80,7 +80,8 @@ def load_batch_json(batch_file: str) -> List[Dict[str, Any]]:
     """Load batch inputs from JSON array file.
     
     Each entry should be a dictionary with at least "input" key.
-    Optional keys: "output", "params" (dict of extra parameters)
+    Optional keys: "output", "params" (dict of extra parameters), "literal" (true: for a text task use
+    "input" as the text itself, never as a file)
     
     Args:
         batch_file: Path to JSON file
@@ -119,7 +120,11 @@ def load_batch_json(batch_file: str) -> List[Dict[str, Any]]:
         if "input" not in entry:
             click.echo(f"Warning: Skipping entry {i}: missing 'input' key", err=True)
             continue
-        
+
+        if "literal" in entry and not isinstance(entry["literal"], bool):
+            click.echo(f"Warning: Skipping entry {i}: 'literal' must be true or false", err=True)
+            continue
+
         validated.append(entry)
     
     return validated

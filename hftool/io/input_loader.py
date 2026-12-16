@@ -3,10 +3,12 @@
 Handles loading various input types: text, images, audio, video, URLs.
 """
 
+import contextlib
 import os
 import re
+import threading
 from enum import Enum, auto
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 import click
 
@@ -162,6 +164,64 @@ _FALLBACK_MAX_TEXT_FILE_BYTES = 10 * 1024 * 1024
 _TEXT_FILE_EXTENSIONS = (".txt", ".md", ".json", ".csv", ".srt")
 _FILE_EXTENSION_PATTERN = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,7}$")
 
+LITERAL_INPUT_ENV = "HFTOOL_INPUT_LITERAL"
+_LITERAL_INPUT_ON_VALUES = ("1", "true", "yes")
+_LITERAL_INPUT_OFF_VALUES = ("0", "false", "no")
+
+
+def is_literal_text_input() -> bool:
+    """True when HFTOOL_INPUT_LITERAL asks for the -i value of a text task to be used as text, never as a file.
+
+    Raises HFToolError for a non-empty value that is not a recognised boolean, so a safety switch never fails open.
+    """
+    value = os.environ.get(LITERAL_INPUT_ENV, "").strip().lower()
+    if value in _LITERAL_INPUT_ON_VALUES:
+        return True
+    if value and value not in _LITERAL_INPUT_OFF_VALUES:
+        from hftool.utils.errors import HFToolError
+
+        raise HFToolError(
+            f"{LITERAL_INPUT_ENV} has the unrecognised value '{value}'",
+            suggestion="Set it to 1 to use the -i value as text as it is, or to 0 or unset it to allow a file path.",
+        )
+    return False
+
+
+_literal_scope_lock = threading.Lock()
+_literal_scope_depth = 0
+_literal_scope_previous: Optional[str] = None
+
+
+@contextlib.contextmanager
+def literal_text_input(enabled: bool) -> Iterator[None]:
+    """Turn literal text input on for the enclosed run; False leaves the environment's own setting in place.
+
+    The choice travels in HFTOOL_INPUT_LITERAL so that load_text and an isolated-environment worker
+    subprocess both see it. Scopes are re-entrant and thread-safe: the first one to enter records the
+    previous value and sets "1", later ones only count, and the last one to exit restores the recorded
+    value. While any literal scope is active, every run in the process sees literal mode on (fails closed).
+    """
+    if not enabled:
+        yield
+        return
+    global _literal_scope_depth, _literal_scope_previous
+    with _literal_scope_lock:
+        if _literal_scope_depth == 0:
+            _literal_scope_previous = os.environ.get(LITERAL_INPUT_ENV)
+            os.environ[LITERAL_INPUT_ENV] = "1"
+        _literal_scope_depth += 1
+    try:
+        yield
+    finally:
+        with _literal_scope_lock:
+            _literal_scope_depth -= 1
+            if _literal_scope_depth == 0:
+                if _literal_scope_previous is None:
+                    os.environ.pop(LITERAL_INPUT_ENV, None)
+                else:
+                    os.environ[LITERAL_INPUT_ENV] = _literal_scope_previous
+                _literal_scope_previous = None
+
 
 def _is_system_path(path: str) -> bool:
     """True when the resolved path lies under a pseudo-filesystem such as /proc."""
@@ -267,6 +327,8 @@ def load_text(input_data: str) -> str:
     translated), the file is read as UTF-8 and its content returned. Anything
     else (missing path, directory, ordinary prompt) is returned unchanged; a
     value that only looks like a file path prints a one-line note to stderr.
+    With HFTOOL_INPUT_LITERAL on (or ``--input-literal``) the value is returned
+    unchanged and no note is printed.
 
     Args:
         input_data: Text string or path to text file
@@ -278,6 +340,8 @@ def load_text(input_data: str) -> str:
         HFToolError: If the named file is a system file, over the size limit,
             not UTF-8, unreadable, or empty
     """
+    if is_literal_text_input():
+        return input_data
     if "\n" in input_data or "\r" in input_data:
         return input_data
 

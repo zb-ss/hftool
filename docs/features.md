@@ -73,6 +73,25 @@ hftool -t asr -i batch --batch recordings/ --batch-output-dir transcripts/
 - `-i` is required by the command line, but its value is ignored in batch mode.
 - Output files are named after the input files. Without `--batch-output-dir` they are written next to them.
 - `--dry-run` does not apply: a batch always runs.
+- `--batch` lists files to read, so with literal mode on and a text task, each listed path is used as the text itself and is not read as a file. hftool prints a note in this case.
+
+### JSON batch
+
+`--batch-json` takes a JSON file with an array of entries. Each entry needs `input` and may have `output`, `params`
+(extra parameters for that entry) and `literal`. `"literal": true` uses that entry's `input` as text exactly as given
+for a text task, like `--input-literal`. It can turn the mode on for one entry but not off. A value that is not `true`
+or `false` makes hftool skip the entry with a warning.
+
+```json
+[
+  {"input": "notes/meeting.txt", "output": "meeting-summary.txt"},
+  {"input": "Text from a user, used as it is.", "output": "user-summary.txt", "literal": true}
+]
+```
+
+```bash
+hftool -t summarization --batch-json items.json
+```
 
 ## Dry-Run Mode
 

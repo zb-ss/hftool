@@ -68,6 +68,7 @@ def history_command(
             interactive=False,
             verbose=ctx.obj.get("verbose", False),
             open_output=ctx.obj.get("open"),
+            input_literal=entry.input_literal or bool(ctx.obj.get("input_literal")),
         )
         return
 

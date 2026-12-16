@@ -168,3 +168,126 @@ class TestLoadTextGuards:
         f.write_text("hello", encoding="utf-8")
         assert load_text(str(f)) == "hello"
         assert capsys.readouterr().err == ""
+
+
+class TestLiteralInput:
+    @pytest.fixture(autouse=True)
+    def _clean_env(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.delenv("HFTOOL_IN_DOCKER", raising=False)
+
+    @staticmethod
+    def _file(tmp_path):
+        review = tmp_path / "review.txt"
+        review.write_text("Great product", encoding="utf-8")
+        return review
+
+    @pytest.mark.parametrize("value", ["1", "true", " YES "])
+    def test_existing_file_is_returned_as_text(self, tmp_path, monkeypatch, value):
+        from hftool.io.input_loader import load_text
+
+        review = self._file(tmp_path)
+        monkeypatch.setenv("HFTOOL_INPUT_LITERAL", value)
+        assert load_text(str(review)) == str(review)
+        padded = "  " + str(review) + "  "
+        assert load_text(padded) == padded
+
+    def test_missing_path_prints_no_note(self, monkeypatch, capsys):
+        from hftool.io.input_loader import load_text
+
+        monkeypatch.setenv("HFTOOL_INPUT_LITERAL", "1")
+        assert load_text("docs/missing-article.txt") == "docs/missing-article.txt"
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert captured.err == ""
+
+    @pytest.mark.parametrize("value", ["0", "false", "no", ""])
+    def test_other_values_keep_the_default_rule(self, tmp_path, monkeypatch, value):
+        from hftool.io.input_loader import load_text
+
+        review = self._file(tmp_path)
+        monkeypatch.setenv("HFTOOL_INPUT_LITERAL", value)
+        assert load_text(str(review)) == "Great product"
+
+    def test_unrecognised_value_is_an_error(self, tmp_path, monkeypatch):
+        from hftool.io.input_loader import load_text
+        from hftool.utils.errors import HFToolError
+
+        review = self._file(tmp_path)
+        monkeypatch.setenv("HFTOOL_INPUT_LITERAL", "maybe")
+        with pytest.raises(HFToolError, match="unrecognised value 'maybe'"):
+            load_text(str(review))
+
+    @pytest.mark.parametrize("task_name", ["text-classification", "text-generation"])
+    def test_generic_tasks_return_the_path(self, tmp_path, monkeypatch, task_name):
+        review = self._file(tmp_path)
+        monkeypatch.setenv("HFTOOL_INPUT_LITERAL", "1")
+        assert _task(task_name).validate_input(str(review)) == str(review)
+
+    @pytest.mark.parametrize("task_name", ["summarization", "translation"])
+    def test_seq2seq_tasks_return_the_path(self, tmp_path, monkeypatch, task_name):
+        from hftool.tasks.seq2seq import create_task
+
+        review = self._file(tmp_path)
+        monkeypatch.setenv("HFTOOL_INPUT_LITERAL", "1")
+        assert create_task(device="cpu", task_name=task_name).validate_input(str(review)) == str(review)
+
+    @pytest.mark.parametrize("value", [None, "1"])
+    def test_image_task_keeps_path(self, tmp_path, monkeypatch, value):
+        review = self._file(tmp_path)
+        if value is not None:
+            monkeypatch.setenv("HFTOOL_INPUT_LITERAL", value)
+        assert _task("image-classification").validate_input(str(review)) == str(review)
+
+    def test_execute_passes_the_path_to_the_pipeline(self, tmp_path, monkeypatch):
+        review = self._file(tmp_path)
+        out_json = tmp_path / "result.json"
+        seen = []
+        task = _task("text-classification")
+        task._pipeline = lambda data, **kw: seen.append(data) or [{"label": "POSITIVE", "score": 0.9}]
+        monkeypatch.setenv("HFTOOL_INPUT_LITERAL", "1")
+
+        task.execute("m", str(review), str(out_json), seed=1)
+
+        assert seen == [str(review)]
+
+    def test_scope_restores_an_absent_variable(self):
+        import os
+
+        from hftool.io.input_loader import is_literal_text_input, literal_text_input
+
+        with literal_text_input(True):
+            assert is_literal_text_input()
+        assert "HFTOOL_INPUT_LITERAL" not in os.environ
+
+    def test_scope_restores_a_previous_value(self, monkeypatch):
+        import os
+
+        from hftool.io.input_loader import is_literal_text_input, literal_text_input
+
+        monkeypatch.setenv("HFTOOL_INPUT_LITERAL", "0")
+        with literal_text_input(True):
+            assert is_literal_text_input()
+        assert os.environ["HFTOOL_INPUT_LITERAL"] == "0"
+
+    def test_scope_restores_after_an_error(self):
+        import os
+
+        from hftool.io.input_loader import literal_text_input
+
+        with pytest.raises(RuntimeError):
+            with literal_text_input(True):
+                raise RuntimeError("boom")
+        assert "HFTOOL_INPUT_LITERAL" not in os.environ
+
+    def test_disabled_scope_changes_nothing(self, monkeypatch):
+        import os
+
+        from hftool.io.input_loader import literal_text_input
+
+        with literal_text_input(False):
+            assert "HFTOOL_INPUT_LITERAL" not in os.environ
+        monkeypatch.setenv("HFTOOL_INPUT_LITERAL", "0")
+        with literal_text_input(False):
+            assert os.environ["HFTOOL_INPUT_LITERAL"] == "0"
+        assert os.environ["HFTOOL_INPUT_LITERAL"] == "0"

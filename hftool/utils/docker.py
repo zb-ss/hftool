@@ -706,7 +706,7 @@ def _is_valid_number(value: str) -> bool:
         return False
 
 
-_AUTO_DOWNLOAD_VALUES = ("1", "true", "yes", "0", "false", "no")
+_BOOLEAN_ENV_VALUES = ("1", "true", "yes", "0", "false", "no")
 
 
 def _auto_download_env_args(environ: Optional[Dict[str, str]] = None) -> List[str]:
@@ -717,8 +717,21 @@ def _auto_download_env_args(environ: Optional[Dict[str, str]] = None) -> List[st
     """
     source = os.environ if environ is None else environ
     value = source.get("HFTOOL_AUTO_DOWNLOAD", "").strip().lower()
-    if value in _AUTO_DOWNLOAD_VALUES:
+    if value in _BOOLEAN_ENV_VALUES:
         return ["-e", f"HFTOOL_AUTO_DOWNLOAD={value}"]
+    return []
+
+
+def _input_literal_env_args(environ: Optional[Dict[str, str]] = None) -> List[str]:
+    """Docker ``-e`` arguments that forward the user's own HFTOOL_INPUT_LITERAL setting.
+
+    Any non-empty value is forwarded (stripped, lower case), even an unrecognised one: the container
+    then rejects it exactly as a native run does, so this safety switch never fails open by being dropped.
+    """
+    source = os.environ if environ is None else environ
+    value = source.get("HFTOOL_INPUT_LITERAL", "").strip().lower()
+    if value:
+        return ["-e", f"HFTOOL_INPUT_LITERAL={value}"]
     return []
 
 
@@ -1002,6 +1015,8 @@ def get_docker_run_command(
     # Download confirmation: pass on only the user's own setting. Unset, the container reads
     # auto_download from the mounted user config and asks before downloading a missing model.
     cmd.extend(_auto_download_env_args())
+    # Literal text input: pass on only the user's own setting.
+    cmd.extend(_input_literal_env_args())
 
     cmd.extend(_container_env_args(
         hardware.recommended_image, host_models_dir, extra_env, multi_gpu, cpu_offload, auto_placement

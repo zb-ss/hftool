@@ -110,6 +110,35 @@ class TestBatch:
             if os.path.exists(tmp_file):
                 os.unlink(tmp_file)
     
+    def test_load_batch_json_literal_key(self, capsys):
+        """load_batch_json keeps boolean 'literal' entries and skips other types."""
+        from hftool.core.batch import load_batch_json
+
+        batch_data = [
+            {"input": "a", "literal": True},
+            {"input": "b", "literal": False},
+            {"input": "c", "literal": "yes"},
+            {"input": "d", "literal": 1},
+            {"input": "e"},
+        ]
+
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as tmp:
+            json.dump(batch_data, tmp)
+            tmp_file = tmp.name
+
+        try:
+            entries = load_batch_json(tmp_file)
+        finally:
+            if os.path.exists(tmp_file):
+                os.unlink(tmp_file)
+
+        assert [e["input"] for e in entries] == ["a", "b", "e"]
+        assert entries[0]["literal"] is True
+        assert entries[1]["literal"] is False
+        assert "literal" not in entries[2]
+        err = capsys.readouterr().err
+        assert err.count("'literal' must be true or false") == 2
+
     def test_load_batch_json_invalid_structure(self):
         """load_batch_json should raise for invalid JSON structure."""
         from hftool.core.batch import load_batch_json

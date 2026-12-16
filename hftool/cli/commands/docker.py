@@ -453,6 +453,8 @@ def docker_run(ctx: click.Context, gpu: Optional[str], hftool_args: tuple):
         multi_gpu=multi_gpu,
         cpu_offload=cpu_offload,
         auto_placement=auto_placement,
+        # The group-level flag must reach the container, overriding a forwarded host value
+        extra_env={"HFTOOL_INPUT_LITERAL": "1"} if ctx.obj and ctx.obj.get("input_literal") else None,
     )
 
     # Handle output file (auto-open, fix permissions)

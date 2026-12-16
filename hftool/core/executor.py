@@ -38,6 +38,7 @@ class TaskRequest:
     auto_download: bool = False
     embed_metadata: bool = True
     progress_callback: Optional[Callable] = None
+    input_literal: bool = False
 
 
 @dataclass
@@ -575,10 +576,13 @@ def execute_task(request: TaskRequest) -> TaskResult:
 
         # Execute
         filtered_kwargs = {k: v for k, v in extra_kwargs.items() if not k.startswith("_")}
-        result = _run_task_handler(
-            request, model_info, resolved_task, task_config, model_to_load, output_file,
-            device, dtype, load_kwargs, infer_kwargs, filtered_kwargs,
-        )
+        from hftool.io.input_loader import literal_text_input
+
+        with literal_text_input(request.input_literal):
+            result = _run_task_handler(
+                request, model_info, resolved_task, task_config, model_to_load, output_file,
+                device, dtype, load_kwargs, infer_kwargs, filtered_kwargs,
+            )
 
         # Embed exact catalog/profile provenance with the generation settings.
         if output_file and request.embed_metadata and os.path.exists(output_file):

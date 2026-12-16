@@ -28,6 +28,7 @@ class HistoryEntry:
     extra_args: Dict[str, Any]
     success: bool
     error_message: Optional[str] = None
+    input_literal: bool = False
     
     def to_command(self) -> str:
         """Reconstruct the full command line.
@@ -55,6 +56,9 @@ class HistoryEntry:
         
         if self.seed is not None:
             parts.extend(["--seed", str(self.seed)])
+        
+        if self.input_literal:
+            parts.append("--input-literal")
         
         # Add extra args if any
         if self.extra_args:
@@ -168,6 +172,7 @@ class History:
                     extra_args=entry_dict.get("extra_args", {}),
                     success=entry_dict.get("success", True),
                     error_message=entry_dict.get("error_message"),
+                    input_literal=bool(entry_dict.get("input_literal", False)),
                 )
                 self._entries.append(entry)
             
@@ -243,6 +248,7 @@ class History:
         extra_args: Dict[str, Any],
         success: bool,
         error_message: Optional[str] = None,
+        input_literal: bool = False,
     ) -> int:
         """Add a new history entry.
         
@@ -257,6 +263,7 @@ class History:
             extra_args: Extra arguments passed
             success: Whether command succeeded
             error_message: Error message if failed
+            input_literal: Whether the run treated the input as literal text
         
         Returns:
             Entry ID
@@ -276,6 +283,7 @@ class History:
             extra_args=extra_args,
             success=success,
             error_message=error_message,
+            input_literal=input_literal,
         )
         
         self._entries.append(entry)

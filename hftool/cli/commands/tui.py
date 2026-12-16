@@ -14,7 +14,8 @@ import click
 @click.option("--native", is_flag=True, help="Run TUI natively (skip Docker, requires local dependencies)")
 @click.option("--gpu", "-g", default=None, envvar="HFTOOL_GPU",
               help="GPU(s) to use: 'auto', 'all', '0', '1', '0,1'")
-def tui_command(native: bool, gpu: str | None):
+@click.pass_context
+def tui_command(ctx: click.Context, native: bool, gpu: str | None):
     """Launch interactive TUI (Terminal User Interface).
 
     Runs natively on Apple Silicon and inside Docker by default elsewhere.
@@ -37,7 +38,7 @@ def tui_command(native: bool, gpu: str | None):
         return
 
     # Default: route through Docker
-    _run_docker_tui(gpu)
+    _run_docker_tui(gpu, input_literal=bool(ctx.obj and ctx.obj.get("input_literal")))
 
 
 def _run_native_tui():
@@ -53,9 +54,14 @@ def _run_native_tui():
     raise SystemExit(app.return_code or 0)
 
 
-def _docker_tui_loop(hw, gpu: str | None, gpu_indices, auto_gpu: bool) -> None:
+def _docker_tui_loop(hw, gpu: str | None, gpu_indices, auto_gpu: bool, input_literal: bool = False) -> None:
     """Run the in-container TUI; an image-update request refreshes the image and restarts it."""
     from hftool.utils.docker import IMAGE_UPDATE_EXIT_CODE, detect_hardware, run_in_docker, update_image
+
+    extra_env = {"HFTOOL_LAUNCHER_FEATURES": "image-update"}
+    if input_literal:
+        # Overrides a forwarded host value: the group-level flag always wins
+        extra_env["HFTOOL_INPUT_LITERAL"] = "1"
 
     while True:
         exit_code, _ = run_in_docker(
@@ -65,7 +71,7 @@ def _docker_tui_loop(hw, gpu: str | None, gpu_indices, auto_gpu: bool) -> None:
             tty=True,
             multi_gpu=bool(gpu) and (gpu.strip().lower() == "all" or "," in gpu),
             auto_placement=auto_gpu,
-            extra_env={"HFTOOL_LAUNCHER_FEATURES": "image-update"},
+            extra_env=extra_env,
         )
         if exit_code != IMAGE_UPDATE_EXIT_CODE:
             raise SystemExit(exit_code)
@@ -77,7 +83,7 @@ def _docker_tui_loop(hw, gpu: str | None, gpu_indices, auto_gpu: bool) -> None:
         hw = detect_hardware()
 
 
-def _run_docker_tui(gpu: str | None):
+def _run_docker_tui(gpu: str | None, input_literal: bool = False):
     """Launch TUI inside Docker container."""
     from hftool.utils.docker import (
         detect_hardware, GPUPlatform,
@@ -113,4 +119,4 @@ def _run_docker_tui(gpu: str | None):
     # Launch TUI inside Docker — pass "tui --native" so the container
     # doesn't try to nest another Docker layer
     # The TUI is a full-screen Textual app — it always needs a pseudo-TTY.
-    _docker_tui_loop(hw, gpu, gpu_indices, auto_gpu)
+    _docker_tui_loop(hw, gpu, gpu_indices, auto_gpu, input_literal)
