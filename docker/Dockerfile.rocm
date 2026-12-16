@@ -96,6 +96,30 @@ RUN pip install --no-cache-dir spacy && python -m spacy download en_core_web_sm
 # Released diffusers covers every catalog pipeline (the catalog needs 0.40+)
 RUN pip install --no-cache-dir "diffusers>=0.43.0"
 
+# Chatterbox TTS (voice cloning). Its package metadata pins torch, transformers, diffusers
+# and other packages to versions that do not match this image, so pip cannot resolve it
+# here, and a runtime install would be lost when the container exits. Install the package
+# without its declared dependencies, then the packages its English model imports, held to
+# the versions already in this image. The multilingual and demo packages (spacy-pkuseg,
+# pykakasi, gradio) are left out. The package list and the exact versions below belong
+# to CHATTERBOX_TTS_VERSION: re-check them together when raising it (the import at the end
+# fails the build if a package is missing).
+ARG CHATTERBOX_TTS_VERSION=0.1.7
+RUN pip freeze \
+        | grep -iE '^(torch|torchvision|torchaudio|triton|transformers|diffusers|numpy|safetensors|huggingface[-_]hub|tokenizers|accelerate)==' \
+        > /tmp/chatterbox-constraints.txt \
+    && cat /tmp/chatterbox-constraints.txt \
+    && pip install --no-cache-dir --no-deps "chatterbox-tts==${CHATTERBOX_TTS_VERSION}" \
+    && pip install --no-cache-dir -c /tmp/chatterbox-constraints.txt \
+        "s3tokenizer==0.3.0" \
+        "conformer==0.3.2" \
+        "resemble-perth==1.0.1" \
+        "pyloudnorm==0.2.0" \
+        "omegaconf==2.4.0" \
+        "librosa==0.11.0" \
+    && rm /tmp/chatterbox-constraints.txt \
+    && python -c "import perth; from chatterbox.tts import ChatterboxTTS; print('Chatterbox ready')"
+
 # Install hftool manually (bypass pyproject.toml entirely)
 COPY pyproject.toml README.md ./
 COPY hftool/ ./hftool/
@@ -119,10 +143,12 @@ RUN python -c "from diffusers import DiffusionPipeline; print('Diffusers ready')
 RUN mkdir -p /root/.cache/huggingface /root/.hftool \
     && chmod -R a+rwX /root/.cache /root/.hftool
 
-# Make site-packages dir writable so runtime pip installs (e.g.,
-# chatterbox-tts on first use) work when container runs as non-root.
-# Only the directory needs +w — pip creates new package dirs inside it.
-RUN chmod a+w $(python -c "import site; print(site.getsitepackages()[0])") \
+# Make site-packages dir writable so a model's pip dependencies that are not
+# bundled above can still be installed at runtime when the container runs as
+# non-root (they last for that container only). Packages that ship command-line
+# scripts also write them into the scripts directory, so it needs to be writable too.
+# Only the directories need +w — pip creates new package dirs and scripts inside them.
+RUN chmod a+w $(python -c "import site; print(site.getsitepackages()[0])") /usr/local/bin \
     && chmod a+w $(python -c "import site; print(site.getsitepackages()[0])")/*.dist-info 2>/dev/null || true
 
 # Set default environment variables

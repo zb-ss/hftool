@@ -101,8 +101,9 @@ troubleshooting.
 ## Smaller native installs
 
 `hftool[all]` covers the common tasks. Model packages such as Kokoro and
-Chatterbox install when you first use the model, and a voiceover from an `.srt`
-script also needs `with_voiceover`. To install only what you use, pick extras:
+Chatterbox install when you first use the model (the AMD ROCm Docker image
+already includes both), and a voiceover from an `.srt` script also needs
+`with_voiceover`. To install only what you use, pick extras:
 
 | Extra | For |
 |-------|-----|

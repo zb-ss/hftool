@@ -483,30 +483,20 @@ def _clear_dependency_cache():
         pass
 
 
-def _running_in_pipx_hftool_env() -> bool:
-    """Return True when current Python belongs to pipx-managed hftool venv."""
-    exe_parts = [part.lower() for part in Path(sys.executable).resolve().parts]
-    prefix_parts = [part.lower() for part in Path(sys.prefix).resolve().parts]
-
-    def _looks_like_pipx_hftool(parts: List[str]) -> bool:
-        return "pipx" in parts and "venvs" in parts and "hftool" in parts
-
-    return _looks_like_pipx_hftool(exe_parts) or _looks_like_pipx_hftool(prefix_parts)
-
-
-def install_pip_dependencies(dependencies: List[str], use_pipx: bool = True, force: bool = False) -> bool:
+def install_pip_dependencies(dependencies: List[str], force: bool = False) -> bool:
     """Install or upgrade pip dependencies for a model.
+
+    Inside a pipx install ``sys.executable`` is the pipx venv's Python, so pip installs there with the same
+    PyTorch pins (this is why there is no separate pipx path).
     
     Args:
         dependencies: List of pip package specs to install (e.g., "diffusers>=0.36.0")
-        use_pipx: If True, try to inject into pipx venv first
         force: If True, install even if already satisfied
     
     Returns:
         True if installation succeeded
     """
     import subprocess
-    import shutil
     
     if not dependencies:
         return True
@@ -520,42 +510,7 @@ def install_pip_dependencies(dependencies: List[str], use_pipx: bool = True, for
     
     click.echo(f"Installing/upgrading dependencies: {', '.join(dependencies)}")
     
-    # Try pipx inject first only when this process is running inside pipx's hftool venv.
-    # Otherwise pipx may install into a different environment than the active interpreter.
-    should_use_pipx = use_pipx and shutil.which("pipx") and _running_in_pipx_hftool_env()
-
-    if should_use_pipx:
-        try:
-            failed_deps = []
-            for dep in dependencies:
-                click.echo(f"  Upgrading {dep} via pipx...")
-                install_cmd = ["pipx", "runpip", "hftool", "install", "--upgrade", dep]
-                # flash-attn needs special handling
-                if "flash-attn" in dep:
-                    install_cmd.extend(["--no-build-isolation"])
-
-                proc = subprocess.run(install_cmd, capture_output=True, text=True)
-                if proc.returncode != 0:
-                    failed_deps.append(dep)
-                    click.echo(f"    Warning: Failed to install {dep}: {proc.stderr}", err=True)
-                else:
-                    click.echo(f"    Installed {dep}")
-
-            if not failed_deps:
-                _clear_dependency_cache()
-                return True
-
-            click.echo(
-                f"  pipx install failed for: {', '.join(failed_deps)}; falling back to pip",
-                err=True,
-            )
-            dependencies = failed_deps
-        except Exception as e:
-            click.echo(f"  pipx injection failed: {e}, falling back to pip", err=True)
-    elif use_pipx and shutil.which("pipx") and not _running_in_pipx_hftool_env():
-        click.echo("  pipx detected but current runtime is not pipx hftool; using pip", err=True)
-
-    # Fall back to regular pip via subprocess (more reliable than pip.main)
+    # Use pip via subprocess (more reliable than pip.main)
     constraints_file = _write_torch_constraints()
     try:
         failed_deps = []
@@ -568,23 +523,9 @@ def install_pip_dependencies(dependencies: List[str], use_pipx: bool = True, for
                 install_cmd.append("--no-build-isolation")
             proc = subprocess.run(install_cmd, capture_output=True, text=True)
 
-            # Torch constraint conflict — the package depends on a
-            # different torch version.  Install with --no-deps to avoid
-            # overwriting ROCm PyTorch, then install its non-torch
-            # sub-dependencies separately.
-            if (
-                proc.returncode != 0
-                and constraints_file
-                and "conflicting" in (proc.stderr or "").lower()
-            ):
-                click.echo(
-                    f"    Torch version conflict detected — installing {dep} "
-                    f"without replacing PyTorch...",
-                    err=True,
-                )
-                proc = _install_with_torch_protection(dep, constraints_file)
-
-            # Debian/Ubuntu externally-managed Python (PEP 668): retry explicitly.
+            # Debian/Ubuntu externally-managed Python (PEP 668): retry explicitly, and keep
+            # the flag for every pip command of the fallback below.
+            extra_pip_args: list[str] = []
             if (
                 proc.returncode != 0
                 and "externally-managed-environment" in (proc.stderr or "").lower()
@@ -593,8 +534,19 @@ def install_pip_dependencies(dependencies: List[str], use_pipx: bool = True, for
                     "    Externally managed Python detected, retrying with --break-system-packages...",
                     err=True,
                 )
-                retry_cmd = install_cmd + ["--break-system-packages"]
-                proc = subprocess.run(retry_cmd, capture_output=True, text=True)
+                extra_pip_args = ["--break-system-packages"]
+                proc = subprocess.run(install_cmd + extra_pip_args, capture_output=True, text=True)
+
+            # The final constrained install failed: the package wants a different torch, or
+            # pip backtracked into a release that cannot be built here. Install it with
+            # --no-deps so PyTorch stays, then add its other sub-dependencies separately.
+            if proc.returncode != 0 and constraints_file:
+                click.echo(
+                    f"    Install failed with PyTorch pinned — installing {dep} "
+                    f"without replacing PyTorch...",
+                    err=True,
+                )
+                proc = _install_with_torch_protection(dep, constraints_file, extra_pip_args)
 
             if proc.returncode != 0:
                 failed_deps.append(dep)
@@ -626,6 +578,9 @@ def install_pip_dependencies(dependencies: List[str], use_pipx: bool = True, for
                 os.remove(constraints_file)
             except OSError:
                 pass
+
+
+_TORCH_FAMILY = ("torch", "torchaudio", "torchvision", "triton")
 
 
 def _write_torch_constraints() -> Optional[str]:
@@ -660,32 +615,119 @@ def _write_torch_constraints() -> Optional[str]:
     return path
 
 
-def _install_with_torch_protection(dep: str, constraints_file: str) -> subprocess.CompletedProcess:
+def _write_installed_constraints() -> Optional[str]:
+    """Create a temporary pip constraints file pinning every installed distribution.
+
+    Used by the torch-safe fallback: a sub-dependency that is missing gets installed under
+    these pins, so pip cannot upgrade or downgrade any package that is already present
+    (for example to satisfy that sub-dependency's own exact pins). A sub-dependency whose
+    pins conflict with an installed package then fails the constrained install and is
+    retried with ``--no-deps``. The torch family is always pinned explicitly.
+
+    Each project appears once (canonical name), at the version Python imports
+    (``importlib.metadata.version``), even when several copies are on ``sys.path``.
+
+    Returns:
+        Path to the temporary constraints file, or None when nothing is installed.
+    """
+    import importlib.metadata
+    import tempfile
+
+    from packaging.utils import canonicalize_name
+
+    pins: dict[str, str] = {}
+    for dist in importlib.metadata.distributions():
+        raw_name = dist.metadata["Name"]
+        if not raw_name:
+            continue
+        name = canonicalize_name(raw_name)
+        if name in pins:
+            continue
+        version = _installed_version(raw_name)
+        if version:
+            pins[name] = version
+
+    for pkg in _TORCH_FAMILY:
+        version = _installed_version(pkg)
+        if version:
+            pins[pkg] = version
+
+    if not pins:
+        return None
+
+    fd, path = tempfile.mkstemp(prefix="hftool_installed_constraints_", suffix=".txt")
+    with os.fdopen(fd, "w") as f:
+        f.write("\n".join(f"{name}=={version}" for name, version in sorted(pins.items())) + "\n")
+    return path
+
+
+def _parse_requirement(req_str: str) -> Optional[tuple[str, str]]:
+    """Return ``(name, pip_spec)`` for a requirement that applies to this interpreter.
+
+    ``name`` is the normalized project name and ``pip_spec`` the requirement without its
+    environment marker. Returns None when the marker rules the requirement out here
+    (another Python version or platform, or an optional extra).
+    """
+    from packaging.requirements import InvalidRequirement, Requirement
+    from packaging.utils import canonicalize_name
+
+    try:
+        req = Requirement(req_str)
+    except InvalidRequirement:
+        # Not PEP 508 (for example a bare URL): keep the text before any marker.
+        spec = req_str.split(";")[0].strip()
+        return (spec.lower(), spec) if spec else None
+
+    if req.marker is not None and not req.marker.evaluate({"extra": ""}):
+        return None
+
+    name = canonicalize_name(req.name)
+    if req.url:
+        return name, f"{req.name} @ {req.url}"
+    extras = f"[{','.join(sorted(req.extras))}]" if req.extras else ""
+    return name, f"{req.name}{extras}{req.specifier}"
+
+
+def _install_with_torch_protection(
+    dep: str,
+    constraints_file: str,
+    extra_pip_args: Optional[list[str]] = None,
+) -> subprocess.CompletedProcess:
     """Install a package without letting it replace PyTorch.
 
     Strategy:
     1. Install the main package with ``--no-deps``
     2. Read its declared dependencies from package metadata
-    3. Install non-torch dependencies (with constraints to protect PyTorch
-       transitively as well)
+    3. Install missing non-torch dependencies, constrained to every installed package at its
+       current version (the new package included), so pip never changes an installed package
+       to satisfy a sub-dependency's own pins; a sub-dependency that conflicts with an
+       installed pin is retried with ``--no-deps``
+    4. If a sub-dependency could not be installed, uninstall the package again so
+       the next run retries, and report failure
 
     Args:
         dep: Package spec to install (e.g., "chatterbox-tts")
-        constraints_file: Path to torch constraints file
+        constraints_file: Torch-only constraints file; only used for the sub-dependency
+            installs when the all-installed constraints file cannot be written
+        extra_pip_args: Flags added to every pip command (e.g. ``--break-system-packages``)
 
     Returns:
-        CompletedProcess from the final install step
+        CompletedProcess from the final install step; non-zero when a
+        sub-dependency failed (stderr names the failed specs)
     """
     import importlib.metadata
 
+    extra = list(extra_pip_args or [])
+
     # Step 1: install main package without any dependencies
-    nodeps_cmd = [sys.executable, "-m", "pip", "install", "--no-deps", dep]
+    nodeps_cmd = [sys.executable, "-m", "pip", "install", *extra, "--no-deps", dep]
     proc = subprocess.run(nodeps_cmd, capture_output=True, text=True)
     if proc.returncode != 0:
         return proc
 
     # Step 2: discover its declared sub-dependencies
-    pkg_name = dep.split("[")[0].split(">=")[0].split("==")[0].split("<")[0].strip()
+    parsed_dep = _parse_requirement(dep)
+    pkg_name = parsed_dep[0] if parsed_dep else dep
     try:
         requires = importlib.metadata.requires(pkg_name) or []
     except importlib.metadata.PackageNotFoundError:
@@ -705,89 +747,161 @@ def _install_with_torch_protection(dep: str, constraints_file: str) -> subproces
 
     safe_deps: list[str] = []
     for req_str in requires:
-        # Skip extras-conditional deps (e.g., "foo ; extra == 'dev'")
-        if "extra ==" in req_str:
+        parsed = _parse_requirement(req_str)
+        if parsed is None:
             continue
-        # Extract bare package name
-        name = req_str.split(";")[0].split("[")[0].split(">=")[0].split("==")[0].split("<")[0].split("!")[0].strip()
-        if name.lower() not in _torch_pkgs and not name.lower().startswith("nvidia-"):
-            safe_deps.append(req_str.split(";")[0].strip())
+        name, spec = parsed
+        if name in _torch_pkgs or name.startswith("nvidia-"):
+            continue
+        safe_deps.append(spec)
 
     if not safe_deps:
         return proc
 
     click.echo(f"    Installing {len(safe_deps)} sub-dependencies (torch protected)...")
 
-    _install_deps_recursive(safe_deps, constraints_file, _torch_pkgs, max_rounds=3)
+    # Written after the --no-deps install so the new package itself is pinned too.
+    installed_constraints = _write_installed_constraints()
+    try:
+        failed = _install_deps_recursive(
+            safe_deps, installed_constraints or constraints_file, _torch_pkgs, extra_pip_args=extra
+        )
+    finally:
+        if installed_constraints:
+            try:
+                os.remove(installed_constraints)
+            except OSError:
+                pass
+    if not failed:
+        return proc
 
-    return proc  # Return success from the main --no-deps install
+    # Without its dependencies the package would count as satisfied and never be retried.
+    click.echo(
+        f"    Warning: could not install: {', '.join(failed)}. Removing {pkg_name} so the next run retries.",
+        err=True,
+    )
+    uninstall_cmd = [sys.executable, "-m", "pip", "uninstall", "-y", *extra, pkg_name]
+    subprocess.run(uninstall_cmd, capture_output=True, text=True)
+    return subprocess.CompletedProcess(
+        nodeps_cmd, 1, stdout="", stderr=f"Could not install dependencies of {pkg_name}: {', '.join(failed)}"
+    )
+
+
+def _installed_version(name: str) -> Optional[str]:
+    """Return the installed version of *name*, or None when its metadata is absent."""
+    import importlib.metadata
+
+    try:
+        return importlib.metadata.version(name)
+    except importlib.metadata.PackageNotFoundError:
+        return None
+
+
+def _applicable_requirements(requires: list[str], protected_pkgs: frozenset) -> list[tuple[str, str]]:
+    """Return ``(name, spec)`` for requirements that apply here and are not torch-protected."""
+    applicable: list[tuple[str, str]] = []
+    for req_str in requires:
+        parsed = _parse_requirement(req_str)
+        if parsed is None:
+            continue
+        name, spec = parsed
+        if name in protected_pkgs or name.startswith("nvidia-"):
+            continue
+        applicable.append((name, spec))
+    return applicable
+
+
+def _ensure_requirement(
+    name: str,
+    spec: str,
+    constraints_file: str,
+    extra: list[str],
+    reported_kept: set[str],
+    failed: list[str],
+) -> bool:
+    """Make sure one requirement is present; return True when its own requirements should be walked.
+
+    An installed package is kept as is (replacing packages other models rely on with one
+    package's exact pins would break them). A missing one is installed under the constraints
+    file (every installed package pinned, so none can change) first; when its own pins
+    conflict with an installed package that fails, and it is retried with ``--no-deps``.
+    When both fail the spec is added to *failed*, but a partial install (metadata left behind) is still walked.
+    """
+    installed_version = _installed_version(name)
+    if installed_version is not None:
+        if name not in reported_kept and not check_dependency_satisfied(spec):
+            reported_kept.add(name)
+            click.echo(f"    Keeping installed {name} {installed_version} (requested: {spec})", err=True)
+        return True
+
+    constrained_cmd = [sys.executable, "-m", "pip", "install", *extra, "-c", constraints_file, spec]
+    if subprocess.run(constrained_cmd, capture_output=True, text=True).returncode == 0:
+        return True
+
+    retry_cmd = [sys.executable, "-m", "pip", "install", *extra, "--no-deps", spec]
+    if subprocess.run(retry_cmd, capture_output=True, text=True).returncode == 0:
+        return True
+
+    failed.append(spec)
+    return _installed_version(name) is not None
 
 
 def _install_deps_recursive(
     deps: list[str],
     constraints_file: str,
     protected_pkgs: frozenset,
-    max_rounds: int = 3,
-) -> None:
-    """Install dependencies, chasing transitive deps up to *max_rounds*.
+    extra_pip_args: Optional[list[str]] = None,
+    max_packages: int = 1000,
+) -> list[str]:
+    """Install *deps* and walk their whole requirement tree.
 
-    For each dep:
-    1. Try ``pip install dep -c constraints`` (fast, respects torch pins).
-    2. On conflict, fall back to ``pip install --no-deps dep`` and queue
-       its own sub-deps for the next round.
+    Each distinct package (keyed by canonical project name) is visited once, so cycles
+    terminate. For every applicable requirement (marker true, not torch-protected):
 
-    Converges in 2-3 rounds for most packages.
+    1. Installed: keep it (noting a version outside the request) and walk its requirements.
+    2. Missing: try ``pip install spec -c constraints`` (the constraints pin installed
+       packages, so a conflict with one fails this attempt instead of changing it), then
+       ``pip install --no-deps spec``; on success walk its requirements.
+    3. Both attempts failed: record the spec as failed; if the package left metadata behind
+       (a partial install, for example a console script that could not be written), still
+       walk its requirements so their missing packages are found too.
+
+    Args:
+        max_packages: Safety cap on distinct packages visited; specs still unvisited when
+            it is reached are reported as failed.
+
+    Returns:
+        Specs that could not be installed, plus specs left unvisited at the cap.
+        Empty when everything that was needed is present.
     """
     import importlib.metadata
+    from collections import deque
 
-    pending = list(deps)
+    extra = list(extra_pip_args or [])
+    queue = deque(_applicable_requirements(deps, protected_pkgs))
+    visited: set[str] = set()
+    failed: list[str] = []
+    reported_kept: set[str] = set()
 
-    for round_num in range(max_rounds):
-        if not pending:
+    while queue:
+        name, spec = queue.popleft()
+        if name in visited:
+            continue
+        if len(visited) >= max_packages:
+            unvisited = [spec] + [s for n, s in queue if n not in visited]
+            failed.extend(s for s in dict.fromkeys(unvisited) if s not in failed)
             break
-        next_round: list[str] = []
+        visited.add(name)
 
-        for subdep in pending:
-            name = (
-                subdep.split(";")[0].split("[")[0].split(">=")[0]
-                .split("==")[0].split("<")[0].split("!")[0].strip().lower()
-            )
-            if name in protected_pkgs or name.startswith("nvidia-"):
-                continue
+        if not _ensure_requirement(name, spec, constraints_file, extra, reported_kept, failed):
+            continue
+        try:
+            children = importlib.metadata.requires(name) or []
+        except importlib.metadata.PackageNotFoundError:
+            continue
+        queue.extend(_applicable_requirements(children, protected_pkgs))
 
-            # Already installed?
-            try:
-                importlib.metadata.version(name)
-                continue
-            except importlib.metadata.PackageNotFoundError:
-                pass
-
-            # Try with constraints first
-            sub_cmd = [
-                sys.executable, "-m", "pip", "install",
-                "-c", constraints_file,
-                subdep.split(";")[0].strip(),
-            ]
-            sub_proc = subprocess.run(sub_cmd, capture_output=True, text=True)
-
-            if sub_proc.returncode != 0:
-                # Conflict — install bare, queue its deps
-                retry_cmd = [
-                    sys.executable, "-m", "pip", "install", "--no-deps",
-                    subdep.split(";")[0].strip(),
-                ]
-                subprocess.run(retry_cmd, capture_output=True, text=True)
-
-                # Queue this package's own deps for next round
-                try:
-                    child_reqs = importlib.metadata.requires(name) or []
-                    for cr in child_reqs:
-                        if "extra ==" not in cr:
-                            next_round.append(cr)
-                except importlib.metadata.PackageNotFoundError:
-                    pass
-
-        pending = next_round
+    return failed
 
 
 def get_model_file_path(repo_id: str, filename: str) -> Path:

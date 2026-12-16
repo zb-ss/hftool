@@ -50,6 +50,8 @@ name stops the run and lists the voices in the folder.
 Outside the Docker images, Kokoro's text processing installs the spaCy model `en_core_web_sm` on first use, which
 needs network once. The Docker images include it.
 
+The AMD ROCm Docker image includes the Chatterbox package, so in Docker only the model itself is downloaded.
+
 Set options after `--`: Kokoro takes `--voice` and `--speed`; Chatterbox takes
 `--voice_ref`, `--exaggeration`, `--cfg_weight` and `--temperature`.
 
