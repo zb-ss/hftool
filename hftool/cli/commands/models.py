@@ -35,6 +35,27 @@ def _download_profile_adapter(info, download_file, force: bool) -> None:
     )
 
 
+def _download_model_or_exit(download_model, info, force: bool, resume: bool) -> None:
+    """Download a model; report a failed dependency install as a one-line error instead of a traceback.
+
+    Only the model download is guarded: that is where ``download_model_with_progress`` raises RuntimeError
+    when the pip dependencies cannot be installed. The adapter download does not install dependencies.
+    """
+    try:
+        download_model(
+            repo_id=info.repo_id,
+            size_gb=info.size_gb,
+            revision=info.revision,
+            ignore_patterns=info.ignore_patterns,
+            force=force,
+            resume=resume,
+            pip_dependencies=info.pip_dependencies if info.pip_dependencies else None,
+        )
+    except RuntimeError as e:
+        click.echo(f"Error: {e}", err=True)
+        sys.exit(1)
+
+
 # =============================================================================
 # MODELS COMMAND
 # =============================================================================
@@ -254,15 +275,7 @@ def download_command(
                 click.echo("Specify a task with -t or use full repo_id.", err=True)
                 sys.exit(1)
 
-        download_model_with_progress(
-            repo_id=info.repo_id,
-            size_gb=info.size_gb,
-            revision=info.revision,
-            ignore_patterns=info.ignore_patterns,
-            force=force,
-            resume=resume,
-            pip_dependencies=info.pip_dependencies if info.pip_dependencies else None,
-        )
+        _download_model_or_exit(download_model_with_progress, info, force, resume)
         _download_profile_adapter(info, download_model_file_with_progress, force)
         return
 
@@ -276,15 +289,7 @@ def download_command(
             sys.exit(1)
 
         click.echo(f"Downloading default model for {resolved_task}...")
-        download_model_with_progress(
-            repo_id=info.repo_id,
-            size_gb=info.size_gb,
-            revision=info.revision,
-            ignore_patterns=info.ignore_patterns,
-            force=force,
-            resume=resume,
-            pip_dependencies=info.pip_dependencies if info.pip_dependencies else None,
-        )
+        _download_model_or_exit(download_model_with_progress, info, force, resume)
         _download_profile_adapter(info, download_model_file_with_progress, force)
         return
 

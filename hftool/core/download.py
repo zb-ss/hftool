@@ -483,30 +483,20 @@ def _clear_dependency_cache():
         pass
 
 
-def _running_in_pipx_hftool_env() -> bool:
-    """Return True when current Python belongs to pipx-managed hftool venv."""
-    exe_parts = [part.lower() for part in Path(sys.executable).resolve().parts]
-    prefix_parts = [part.lower() for part in Path(sys.prefix).resolve().parts]
-
-    def _looks_like_pipx_hftool(parts: List[str]) -> bool:
-        return "pipx" in parts and "venvs" in parts and "hftool" in parts
-
-    return _looks_like_pipx_hftool(exe_parts) or _looks_like_pipx_hftool(prefix_parts)
-
-
-def install_pip_dependencies(dependencies: List[str], use_pipx: bool = True, force: bool = False) -> bool:
+def install_pip_dependencies(dependencies: List[str], force: bool = False) -> bool:
     """Install or upgrade pip dependencies for a model.
+
+    Inside a pipx install ``sys.executable`` is the pipx venv's Python, so pip installs there with the same
+    PyTorch pins (this is why there is no separate pipx path).
     
     Args:
         dependencies: List of pip package specs to install (e.g., "diffusers>=0.36.0")
-        use_pipx: If True, try to inject into pipx venv first
         force: If True, install even if already satisfied
     
     Returns:
         True if installation succeeded
     """
     import subprocess
-    import shutil
     
     if not dependencies:
         return True
@@ -520,42 +510,7 @@ def install_pip_dependencies(dependencies: List[str], use_pipx: bool = True, for
     
     click.echo(f"Installing/upgrading dependencies: {', '.join(dependencies)}")
     
-    # Try pipx inject first only when this process is running inside pipx's hftool venv.
-    # Otherwise pipx may install into a different environment than the active interpreter.
-    should_use_pipx = use_pipx and shutil.which("pipx") and _running_in_pipx_hftool_env()
-
-    if should_use_pipx:
-        try:
-            failed_deps = []
-            for dep in dependencies:
-                click.echo(f"  Upgrading {dep} via pipx...")
-                install_cmd = ["pipx", "runpip", "hftool", "install", "--upgrade", dep]
-                # flash-attn needs special handling
-                if "flash-attn" in dep:
-                    install_cmd.extend(["--no-build-isolation"])
-
-                proc = subprocess.run(install_cmd, capture_output=True, text=True)
-                if proc.returncode != 0:
-                    failed_deps.append(dep)
-                    click.echo(f"    Warning: Failed to install {dep}: {proc.stderr}", err=True)
-                else:
-                    click.echo(f"    Installed {dep}")
-
-            if not failed_deps:
-                _clear_dependency_cache()
-                return True
-
-            click.echo(
-                f"  pipx install failed for: {', '.join(failed_deps)}; falling back to pip",
-                err=True,
-            )
-            dependencies = failed_deps
-        except Exception as e:
-            click.echo(f"  pipx injection failed: {e}, falling back to pip", err=True)
-    elif use_pipx and shutil.which("pipx") and not _running_in_pipx_hftool_env():
-        click.echo("  pipx detected but current runtime is not pipx hftool; using pip", err=True)
-
-    # Fall back to regular pip via subprocess (more reliable than pip.main)
+    # Use pip via subprocess (more reliable than pip.main)
     constraints_file = _write_torch_constraints()
     try:
         failed_deps = []

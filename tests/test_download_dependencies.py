@@ -3,25 +3,32 @@
 from types import SimpleNamespace
 
 
-def test_install_pip_dependencies_uses_active_python_when_not_pipx_env(monkeypatch):
-    """pipx should be skipped if current runtime is not pipx-managed hftool."""
+def test_install_pip_dependencies_never_uses_pipx_and_keeps_torch_pins(monkeypatch, tmp_path):
+    """Even with pipx on PATH and a pipx-style interpreter, the protected pip path is used."""
+    import sys
+
     from hftool.core import download
 
     commands = []
+    constraints = tmp_path / "constraints.txt"
+    constraints.write_text("torch==2.6.0\n")
 
     def fake_run(cmd, capture_output=True, text=True):
         commands.append(cmd)
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr(download, "check_dependency_satisfied", lambda dep: False)
-    monkeypatch.setattr(download, "_running_in_pipx_hftool_env", lambda: False)
+    monkeypatch.setattr(download, "_write_torch_constraints", lambda: str(constraints))
+    monkeypatch.setattr(sys, "executable", "/venvs/pipx/venvs/hftool/bin/python")
     monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/pipx" if name == "pipx" else None)
     monkeypatch.setattr("subprocess.run", fake_run)
 
-    ok = download.install_pip_dependencies(["kokoro>=0.8.0"], use_pipx=True)
+    ok = download.install_pip_dependencies(["kokoro>=0.8.0"])
 
     assert ok is True
-    assert commands, "Expected at least one install command"
+    assert commands == [
+        [sys.executable, "-m", "pip", "install", "--upgrade", "kokoro>=0.8.0", "-c", str(constraints)]
+    ]
     assert all(cmd[0] != "pipx" for cmd in commands)
 
 
@@ -36,7 +43,7 @@ def test_install_pip_dependencies_returns_false_when_pip_fails(monkeypatch):
     monkeypatch.setattr("shutil.which", lambda name: None)
     monkeypatch.setattr("subprocess.run", fake_run)
 
-    ok = download.install_pip_dependencies(["kokoro>=0.8.0"], use_pipx=True)
+    ok = download.install_pip_dependencies(["kokoro>=0.8.0"])
 
     assert ok is False
 
@@ -74,7 +81,7 @@ def test_install_pip_dependencies_retries_with_break_system_packages(monkeypatch
     monkeypatch.setattr("shutil.which", lambda name: None)
     monkeypatch.setattr("subprocess.run", fake_run)
 
-    ok = download.install_pip_dependencies(["kokoro>=0.8.0"], use_pipx=False)
+    ok = download.install_pip_dependencies(["kokoro>=0.8.0"])
 
     assert ok is True
     assert len(commands) == 2
@@ -128,7 +135,7 @@ def test_install_pip_dependencies_falls_back_when_constrained_install_fails_to_b
     monkeypatch.setattr("subprocess.run", fake_run)
     _fake_metadata(monkeypatch, [])
 
-    ok = download.install_pip_dependencies(["chatterbox-tts>=0.1.2"], use_pipx=False)
+    ok = download.install_pip_dependencies(["chatterbox-tts>=0.1.2"])
 
     assert ok is True
     assert commands[1] == [sys.executable, "-m", "pip", "install", "--no-deps", "chatterbox-tts>=0.1.2"]
@@ -149,7 +156,7 @@ def test_install_pip_dependencies_skips_fallback_without_torch_constraints(monke
     monkeypatch.setattr("shutil.which", lambda name: None)
     monkeypatch.setattr("subprocess.run", fake_run)
 
-    ok = download.install_pip_dependencies(["chatterbox-tts>=0.1.2"], use_pipx=False)
+    ok = download.install_pip_dependencies(["chatterbox-tts>=0.1.2"])
 
     assert ok is False
     assert len(commands) == 1
@@ -257,7 +264,7 @@ def test_install_pip_dependencies_fails_when_a_sub_dependency_cannot_be_installe
     monkeypatch.setattr("subprocess.run", fake_run)
     _fake_metadata(monkeypatch, ["librosa==0.11.0"])
 
-    ok = download.install_pip_dependencies(["chatterbox-tts>=0.1.2"], use_pipx=False)
+    ok = download.install_pip_dependencies(["chatterbox-tts>=0.1.2"])
 
     assert ok is False
     assert [sys.executable, "-m", "pip", "uninstall", "-y", "chatterbox-tts"] in commands
@@ -394,7 +401,7 @@ def test_install_pip_dependencies_runs_fallback_after_break_system_packages_retr
         lambda name: ["librosa==0.11.0", "omegaconf"] if name == "chatterbox-tts" else [],
     )
 
-    ok = download.install_pip_dependencies(["chatterbox-tts>=0.1.2"], use_pipx=False)
+    ok = download.install_pip_dependencies(["chatterbox-tts>=0.1.2"])
 
     assert ok is True
     fallback = commands[2:]
@@ -558,7 +565,52 @@ def test_install_pip_dependencies_top_level_install_keeps_torch_only_constraints
     monkeypatch.setattr("shutil.which", lambda name: None)
     monkeypatch.setattr("subprocess.run", fake_run)
 
-    assert download.install_pip_dependencies(["chatterbox-tts>=0.1.2"], use_pipx=False) is True
+    assert download.install_pip_dependencies(["chatterbox-tts>=0.1.2"]) is True
 
     assert commands[0][commands[0].index("-c") + 1] == torch_only
     assert "--upgrade" in commands[0]
+
+
+def _failing_download(calls):
+    def fake_download(**kwargs):
+        calls.append(kwargs)
+        raise RuntimeError("Failed to install required dependencies for hexgrad/Kokoro-82M: kokoro>=0.8.0")
+
+    return fake_download
+
+
+def _assert_clean_dependency_error(result):
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert "Error: Failed to install required dependencies" in result.stderr
+    assert "Traceback" not in result.output + result.stderr
+
+
+def test_download_command_model_path_reports_dependency_failure_without_traceback(monkeypatch):
+    """`hftool download -m` exits 1 with a one-line error when the dependency install fails."""
+    from click.testing import CliRunner
+
+    from hftool.cli.commands.models import download_command
+
+    calls = []
+    monkeypatch.setattr("hftool.core.download.download_model_with_progress", _failing_download(calls))
+
+    result = CliRunner().invoke(download_command, ["-t", "tts", "-m", "kokoro"], obj={})
+
+    assert calls and calls[0]["pip_dependencies"] == ["kokoro>=0.8.0"]
+    _assert_clean_dependency_error(result)
+
+
+def test_download_command_default_model_path_reports_dependency_failure_without_traceback(monkeypatch):
+    """`hftool download -t` exits 1 with a one-line error when the dependency install fails."""
+    from click.testing import CliRunner
+
+    from hftool.cli.commands.models import download_command
+
+    calls = []
+    monkeypatch.setattr("hftool.core.download.download_model_with_progress", _failing_download(calls))
+
+    result = CliRunner().invoke(download_command, ["-t", "tts"], obj={})
+
+    assert calls
+    _assert_clean_dependency_error(result)
