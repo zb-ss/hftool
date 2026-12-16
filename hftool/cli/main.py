@@ -382,6 +382,10 @@ def _version_callback(ctx: click.Context, _param: click.Parameter, value: bool) 
     "--input", "-i", "input_data", default=None, shell_complete=complete_input,
     help="Input data (text, file path, @ reference, @? for guided JSON input, @*.ext for glob)",
 )
+@click.option(
+    "--input-literal", is_flag=True,
+    help="Use the -i value of a text task as text as it is, never as a file or @ reference",
+)
 @click.option("--output-file", "-o", default=None, help="Output file path (auto-generated if omitted)")
 @click.option(
     "--device", "-d", default="auto", shell_complete=complete_devices,
@@ -423,6 +427,7 @@ def main(
     task: Optional[str],
     model: Optional[str],
     input_data: Optional[str],
+    input_literal: bool,
     output_file: Optional[str],
     device: str,
     gpu: Optional[str],
@@ -509,6 +514,7 @@ def main(
     ctx.obj["verbose"] = verbose
     ctx.obj["open"] = open
     ctx.obj["seed"] = seed
+    ctx.obj["input_literal"] = input_literal
     ctx.obj["gpu"] = gpu
     ctx.obj["interactive"] = interactive
     ctx.obj["quiet"] = quiet
@@ -543,6 +549,7 @@ def main(
                 task=params["task"],
                 model=params["model"],
                 input_data=params["input_data"],
+                input_literal=input_literal,
                 output_file=params["output_file"],
                 device=params["device"],
                 dtype=params["dtype"],
@@ -568,7 +575,8 @@ def main(
         if check_interactive_mode(ctx, wizard):
             # Recursively call with wizard enabled
             ctx.invoke(main, wizard=True, quiet=quiet, output_json=output_json,
-                      verbose=verbose, embed_metadata=embed_metadata, open=open)
+                      verbose=verbose, embed_metadata=embed_metadata, open=open,
+                      input_literal=input_literal)
             return
 
         # Show help if not in interactive mode
@@ -597,6 +605,7 @@ def main(
             task=task,
             model=model,
             input_data=input_data,
+            input_literal=input_literal,
             output_file=output_file,
             device=device,
             dtype=dtype,

@@ -15,6 +15,7 @@ hftool -t <task> -i <input> [-m <model>] [-o <output>] [-- model_args]
 | `-t, --task` | Task name or alias |
 | `-m, --model` | Model name or path (task default if omitted) |
 | `-i, --input` | Text, file path, or [`@` file reference](features.md#file-picker) |
+| `--input-literal` | Use the `-i` value of a text task as text exactly as given, never as a file or `@` reference; same as `HFTOOL_INPUT_LITERAL=1` |
 | `-o, --output-file` | Output path (auto-generated if omitted) |
 | `-d, --device` | `auto` (default), `cuda`, `mps`, `cpu` |
 | `-g, --gpu` | `auto`, `all`, `0`, `1`, `0,1`; see [GPU placement](gpu-placement.md) |
@@ -24,6 +25,7 @@ hftool -t <task> -i <input> [-m <model>] [-o <output>] [-- model_args]
 | `-I, --interactive-wizard` | Full interactive wizard |
 | `--dry-run` | Preview without downloading or loading |
 | `--batch` | Directory, or text file listing input files |
+| `--batch-json` | JSON file with a list of inputs; see [Batch mode](features.md#batch-mode) |
 | `--batch-output-dir` | Output directory for `--batch` |
 | `--open / --no-open` | Open the output file, or don't |
 | `-q, --quiet` | Quiet mode |

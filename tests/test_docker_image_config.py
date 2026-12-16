@@ -18,7 +18,7 @@ def clean_env(monkeypatch, tmp_path):
     for var in (
         "HFTOOL_DOCKER_IMAGE", "HFTOOL_DOCKER_IMAGE_SOURCE", "HFTOOL_DOCKER_REGISTRY_IMAGE",
         "HFTOOL_DOCKER_REGISTRY_TAG_TEMPLATE", "HFTOOL_DOCKER_LOCAL_IMAGE_TEMPLATE", "HFTOOL_MODELS_DIR",
-        "HFTOOL_AUTO_DOWNLOAD",
+        "HFTOOL_AUTO_DOWNLOAD", "HFTOOL_INPUT_LITERAL",
     ):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("HFTOOL_CONFIG", str(tmp_path / "cfg"))
@@ -205,6 +205,36 @@ def test_run_command_forwards_host_auto_download(monkeypatch, raw, expected):
 def test_run_command_skips_unrecognised_auto_download(monkeypatch, raw):
     monkeypatch.setenv("HFTOOL_AUTO_DOWNLOAD", raw)
     assert _auto_download_entries(_run_command(monkeypatch)) == []
+
+
+def _input_literal_entries(cmd):
+    return [item for item in _env_values(cmd) if item.startswith("HFTOOL_INPUT_LITERAL")]
+
+
+def test_run_command_does_not_force_input_literal(monkeypatch):
+    assert _input_literal_entries(_run_command(monkeypatch)) == []
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [("1", "1"), ("0", "0"), (" TRUE ", "true"), ("no", "no"), ("Yes", "yes")],
+)
+def test_run_command_forwards_host_input_literal(monkeypatch, raw, expected):
+    monkeypatch.setenv("HFTOOL_INPUT_LITERAL", raw)
+    entries = _input_literal_entries(_run_command(monkeypatch))
+    assert entries == [f"HFTOOL_INPUT_LITERAL={expected}"]
+
+
+def test_run_command_skips_empty_input_literal(monkeypatch):
+    monkeypatch.setenv("HFTOOL_INPUT_LITERAL", "  ")
+    assert _input_literal_entries(_run_command(monkeypatch)) == []
+
+
+@pytest.mark.parametrize("raw", ["on", "maybe", "2"])
+def test_run_command_forwards_unrecognised_input_literal(monkeypatch, raw):
+    # Forwarded unchanged so the container rejects it; dropping it would let the switch fail open
+    monkeypatch.setenv("HFTOOL_INPUT_LITERAL", raw)
+    assert _input_literal_entries(_run_command(monkeypatch)) == [f"HFTOOL_INPUT_LITERAL={raw}"]
 
 
 def test_run_command_mounts_models_dir_from_config(monkeypatch, tmp_path):

@@ -96,6 +96,10 @@ def _history_device(device: str, gpu: Optional[str]) -> str:
     "--input", "-i", "input_data", default=None, shell_complete=complete_input,
     help="Input data (@ references or @? for interactive)",
 )
+@click.option(
+    "--input-literal", is_flag=True,
+    help="Use the -i value of a text task as text as it is, never as a file or @ reference",
+)
 @click.option("--output-file", "-o", default=None, help="Output file path")
 @click.option("--device", "-d", default="auto", shell_complete=complete_devices, help="Device to use")
 @click.option("--gpu", "-g", default=None, envvar="HFTOOL_GPU", help="GPU(s) to use: 'auto', 'all', '0', '1', '0,1'")
@@ -110,6 +114,7 @@ def run_command(
     task: str,
     model: Optional[str],
     input_data: Optional[str],
+    input_literal: bool,
     output_file: Optional[str],
     device: str,
     gpu: Optional[str],
@@ -131,6 +136,8 @@ def run_command(
     final_interactive = interactive or ctx.obj.get("interactive", False)
     # Use command-level --gpu if specified, otherwise use global
     final_gpu = gpu if gpu is not None else ctx.obj.get("gpu")
+    # Literal text input can only be turned on, from either place
+    final_input_literal = input_literal or ctx.obj.get("input_literal", False)
 
     # Ensure PyTorch is ready (this may import torch)
     final_dry_run = dry_run or ctx.obj.get("dry_run", False)
@@ -151,12 +158,26 @@ def run_command(
         open_output=open_output,
         gpu=final_gpu,
         dry_run=final_dry_run,
+        input_literal=final_input_literal,
     )
 
 
 # =============================================================================
 # TASK EXECUTION (internal)
 # =============================================================================
+
+def _literal_mode_was_on(input_literal: bool) -> bool:
+    """Whether a run used literal text input (flag, batch item or HFTOOL_INPUT_LITERAL)."""
+    from hftool.io.input_loader import is_literal_text_input
+    from hftool.utils.errors import HFToolError
+
+    if input_literal:
+        return True
+    try:
+        return is_literal_text_input()
+    except HFToolError:
+        return False
+
 
 def run_task_command(
     ctx: click.Context,
@@ -176,12 +197,17 @@ def run_task_command(
     wizard_extra_kwargs: Optional[Dict[str, Any]] = None,
     gpu: Optional[str] = None,
     dry_run: bool = False,
+    input_literal: bool = False,
     _batch_entry_params: Optional[Dict[str, Any]] = None,
     _skip_batch: bool = False,
 ):
     """Execute a task (internal helper)."""
     import json as json_module
 
+    # Literal text input can only be turned on, from the command or from the group-level flag
+    input_literal = input_literal or bool(ctx.obj and ctx.obj.get("input_literal"))
+
+    from hftool.io.input_loader import is_literal_text_input, literal_text_input
     from hftool.cli.helpers import (
         parse_extra_args,
         should_open_output,
@@ -274,6 +300,8 @@ def run_task_command(
                     entry_input = entry["input"]
                     entry_output = entry.get("output")
                     entry_params = entry.get("params", {})
+                    # An item can only turn literal mode on, never off
+                    entry_literal = input_literal or entry.get("literal") is True
 
                     # Merge params (entry params override command-line params)
                     if not quiet and not output_json:
@@ -301,6 +329,7 @@ def run_task_command(
                                     open_output=False,
                                     gpu=gpu,
                                     dry_run=True,
+                                    input_literal=entry_literal,
                                     _batch_entry_params=entry_params,
                                     _skip_batch=True,
                                 )
@@ -332,6 +361,7 @@ def run_task_command(
                                 open_output=False,  # Don't open files in batch
                                 gpu=gpu,
                                 dry_run=dry_run,
+                                input_literal=entry_literal,
                                 _batch_entry_params=entry_params,
                                 _skip_batch=True,
                             )
@@ -382,6 +412,12 @@ def run_task_command(
 
                 # Determine output extension based on task
                 task_config = get_task_config(resolved_task)
+                if (input_literal or is_literal_text_input()) and task_config.input_type == "text":
+                    click.echo(
+                        "Note: literal input is on, so each --batch entry is used as the text itself "
+                        "and is not read as a file.",
+                        err=True,
+                    )
                 output_ext_map = {
                     "image": ".png",
                     "audio": ".wav",
@@ -418,6 +454,7 @@ def run_task_command(
                                         open_output=False,
                                         gpu=gpu,
                                         dry_run=True,
+                                        input_literal=input_literal,
                                         _skip_batch=True,
                                     )
                                 raw_preview = buf.getvalue().strip()
@@ -448,6 +485,7 @@ def run_task_command(
                                     open_output=False,
                                     gpu=gpu,
                                     dry_run=True,
+                                    input_literal=input_literal,
                                     _skip_batch=True,
                                 )
                             success_count += 1
@@ -464,17 +502,18 @@ def run_task_command(
                     results = []
                 else:
                     # Process batch
-                    results, success_count, failure_count = process_batch(
-                        task=task,
-                        inputs=inputs,
-                        model=model,
-                        device=device,
-                        dtype=dtype,
-                        output_dir=batch_output_dir,
-                        output_extension=output_extension,
-                        extra_kwargs=extra_kwargs,
-                        verbose=not quiet and not output_json,
-                    )
+                    with literal_text_input(input_literal):
+                        results, success_count, failure_count = process_batch(
+                            task=task,
+                            inputs=inputs,
+                            model=model,
+                            device=device,
+                            dtype=dtype,
+                            output_dir=batch_output_dir,
+                            output_extension=output_extension,
+                            extra_kwargs=extra_kwargs,
+                            verbose=not quiet and not output_json,
+                        )
 
                 # Print summary
                 if not quiet and not output_json:
@@ -536,8 +575,14 @@ def run_task_command(
         # Merge: config params < extra_kwargs (CLI has priority)
         extra_kwargs = {**task_params, **extra_kwargs}
 
+        # Literal input: a text task takes the value as typed, so "@..." is text, not a file reference.
+        literal_text = (
+            (input_literal or is_literal_text_input())
+            and get_task_config(resolved_task).input_type == "text"
+        )
+
         # Handle interactive mode and file references
-        if interactive or (input_data and input_data == "@?"):
+        if interactive or (input_data == "@?" and not literal_text):
             # Interactive JSON builder
             try:
                 from hftool.io.interactive_input import build_interactive_input
@@ -545,7 +590,7 @@ def run_task_command(
             except ValueError as e:
                 click.echo(f"Error: {e}", err=True)
                 sys.exit(1)
-        elif input_data and input_data.startswith("@"):
+        elif input_data and input_data.startswith("@") and not literal_text:
             # Resolve @ file reference
             try:
                 from hftool.io.file_picker import resolve_file_reference
@@ -716,20 +761,21 @@ def run_task_command(
         else:
             model_metadata = {}
 
-        result = _run_task(
-            task_name=resolved_task,
-            task_config=task_config,
-            model=model_to_load,
-            input_data=input_data,
-            output_file=output_file,
-            device=device,
-            dtype=dtype,
-            verbose=verbose and not quiet and not output_json,
-            model_metadata=model_metadata,
-            environment=model_info.environment if model_info else None,
-            # Filter out internal keys (starting with _) before passing to pipeline
-            **{k: v for k, v in extra_kwargs.items() if not k.startswith("_")}
-        )
+        with literal_text_input(input_literal):
+            result = _run_task(
+                task_name=resolved_task,
+                task_config=task_config,
+                model=model_to_load,
+                input_data=input_data,
+                output_file=output_file,
+                device=device,
+                dtype=dtype,
+                verbose=verbose and not quiet and not output_json,
+                model_metadata=model_metadata,
+                environment=model_info.environment if model_info else None,
+                # Filter out internal keys (starting with _) before passing to pipeline
+                **{k: v for k, v in extra_kwargs.items() if not k.startswith("_")}
+            )
 
         # Embed metadata in output file
         if output_file and embed_metadata and os.path.exists(output_file):
@@ -803,6 +849,9 @@ def run_task_command(
                         repro_parts.extend(["-o", output_file])
                     if seed is not None:
                         repro_parts.extend(["--seed", str(seed)])
+                    # Kept for every task whenever literal mode was on, so the command never reads a file
+                    if _literal_mode_was_on(input_literal):
+                        repro_parts.append("--input-literal")
                     click.echo(f"Seed: {seed}")
                     click.echo(f"To reproduce: {' '.join(repro_parts)}")
 
@@ -833,6 +882,7 @@ def run_task_command(
             seed=seed,
             extra_args=extra_kwargs,
             success=True,
+            input_literal=_literal_mode_was_on(input_literal),
         )
 
     except SystemExit:
@@ -854,6 +904,7 @@ def run_task_command(
             extra_args=extra_kwargs if 'extra_kwargs' in locals() else {},
             success=False,
             error_message=str(e),
+            input_literal=_literal_mode_was_on(input_literal),
         )
 
         # Handle error output based on mode

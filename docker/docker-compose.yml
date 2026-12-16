@@ -17,6 +17,11 @@
 #   before downloading a missing model. To download without asking:
 #     HFTOOL_AUTO_DOWNLOAD=1 docker compose --profile rocm run --rm hftool-rocm <args>
 #
+# Literal text input:
+#   HFTOOL_INPUT_LITERAL is passed into the container only when it is set in
+#   the environment you run Compose from. Set it to 1 so a text task never
+#   reads the -i value as a file.
+#
 # Output ownership note:
 #   These services run as root, so files written to /workspace are owned by
 #   root:root on the host. For headless/CI use prefer `hftool docker run`,
@@ -62,6 +67,8 @@ services:
       - HF_TOKEN=${HF_TOKEN:-}
       # Passed through only when set on the host; when unset, hftool asks before downloading a model
       - HFTOOL_AUTO_DOWNLOAD
+      # Passed through only when set on the host; 1 makes -i always literal text for text tasks
+      - HFTOOL_INPUT_LITERAL
       - HSA_OVERRIDE_GFX_VERSION=${HSA_OVERRIDE_GFX_VERSION:-}
       - HFTOOL_MODELS_DIR=/models
     working_dir: /workspace
@@ -101,6 +108,8 @@ services:
       - HF_TOKEN=${HF_TOKEN:-}
       # Passed through only when set on the host; when unset, hftool asks before downloading a model
       - HFTOOL_AUTO_DOWNLOAD
+      # Passed through only when set on the host; 1 makes -i always literal text for text tasks
+      - HFTOOL_INPUT_LITERAL
       - NVIDIA_VISIBLE_DEVICES=${NVIDIA_VISIBLE_DEVICES:-all}
       - HFTOOL_MODELS_DIR=/models
     working_dir: /workspace
@@ -127,6 +136,8 @@ services:
       - HF_TOKEN=${HF_TOKEN:-}
       # Passed through only when set on the host; when unset, hftool asks before downloading a model
       - HFTOOL_AUTO_DOWNLOAD
+      # Passed through only when set on the host; 1 makes -i always literal text for text tasks
+      - HFTOOL_INPUT_LITERAL
       - HFTOOL_MODELS_DIR=/models
     working_dir: /workspace
     stdin_open: true

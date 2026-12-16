@@ -31,6 +31,33 @@ def _isolate_placement_env():
 
 
 @pytest.fixture(autouse=True)
+def _isolate_input_literal_env():
+    """Start every test without HFTOOL_INPUT_LITERAL and restore the original after."""
+    saved = os.environ.pop("HFTOOL_INPUT_LITERAL", None)
+    try:
+        yield
+    finally:
+        if saved is None:
+            os.environ.pop("HFTOOL_INPUT_LITERAL", None)
+        else:
+            os.environ["HFTOOL_INPUT_LITERAL"] = saved
+
+
+@pytest.fixture(autouse=True)
+def _isolate_config_dir(tmp_path, monkeypatch):
+    """Keep config and history in a per-test directory, never in the developer's real ~/.hftool."""
+    from hftool.core.config import Config
+    from hftool.core.history import History
+
+    monkeypatch.setenv("HFTOOL_CONFIG", str(tmp_path / "hftool_config"))
+    Config.reset()
+    History.reset()
+    yield
+    Config.reset()
+    History.reset()
+
+
+@pytest.fixture(autouse=True)
 def _reset_model_resolution_notes():
     """Model-resolution notes print once per process; let every test see them again."""
     from hftool.core.model_resolution import _reset_printed_notes

@@ -98,7 +98,7 @@ class TestConfig:
         path = config.get_path("test_path")
         assert path == Path.home() / "test"
     
-    def test_config_file_loading(self):
+    def test_config_file_loading(self, monkeypatch):
         """Test loading config from TOML file."""
         # Only run if tomllib/tomli is available
         try:
@@ -126,6 +126,9 @@ num_inference_steps = 20
 """
             config_file.write_text(config_content)
             
+            # This test reads <HOME>/.hftool, so the per-test HFTOOL_CONFIG must not override it
+            monkeypatch.delenv("HFTOOL_CONFIG", raising=False)
+
             # Temporarily change HOME to tmpdir
             old_home = os.environ.get("HOME")
             os.environ["HOME"] = tmpdir

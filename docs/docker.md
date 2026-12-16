@@ -128,6 +128,7 @@ container that changes their owner to you.
 | `HFTOOL_OFFLOAD_MEMORY_*`, `HFTOOL_VIDEO_PLACEMENT_*` | Placement tuning (numbers) |
 | `HFTOOL_DEBUG`, `HFTOOL_LOG_FILE` | Logging (the log directory is mounted) |
 | `HFTOOL_AUTO_DOWNLOAD` | Download confirmation, only when you set it |
+| `HFTOOL_INPUT_LITERAL` | Literal `-i` text for text tasks, only when you set it |
 
 `HFTOOL_AUTO_DOWNLOAD` is passed only when you set it to `1` or `0` (also `true`/`false`, `yes`/`no`). Otherwise
 the container reads `auto_download` from your user config and asks before downloading a missing model. A run without a
