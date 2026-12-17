@@ -249,6 +249,29 @@ class TestFullWizardFlow:
 class TestEnvAndConfigIntegration:
     """Test environment variable and config integration."""
     
+    @pytest.mark.parametrize("wizard_gpu, expected_gpu", [(None, "1"), ("0", "0")])
+    def test_auto_wizard_preserves_dry_run_and_gpu(self, monkeypatch, wizard_gpu, expected_gpu):
+        from hftool.cli.main import main
+
+        monkeypatch.setenv("HFTOOL_INTERACTIVE", "1")
+        params = {
+            "task": "text-classification", "model": "m", "input_data": "x",
+            "output_file": None, "device": "auto", "dtype": None, "seed": None,
+            "gpu": wizard_gpu,
+        }
+        with (
+            patch("hftool.io.interactive_mode.run_interactive_mode", return_value=params),
+            patch("hftool.cli.commands.setup.ensure_pytorch_ready") as setup,
+            patch("hftool.cli.commands.task.run_task_command") as run,
+        ):
+            result = CliRunner().invoke(main, ["--dry-run", "--gpu", "1"])
+
+        assert result.exit_code == 0, result.output
+        run.assert_called_once()
+        assert run.call_args.kwargs["dry_run"] is True
+        assert run.call_args.kwargs["gpu"] == expected_gpu
+        setup.assert_not_called()
+
     def test_env_var_enables_wizard(self):
         """Test HFTOOL_INTERACTIVE=1 enables wizard mode."""
         from hftool.cli import main

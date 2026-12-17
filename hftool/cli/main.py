@@ -531,9 +531,14 @@ def main(
         list_tasks_display()
         return
 
-    # Handle --interactive-wizard / -I (full wizard mode)
+    # Use the parsed options for both explicit and automatically enabled wizards.
+    if not wizard and ctx.invoked_subcommand is None and task is None:
+        from hftool.io.interactive_mode import check_interactive_mode
+
+        wizard = check_interactive_mode(ctx, wizard)
+
     if wizard:
-        from hftool.io.interactive_mode import run_interactive_mode, check_interactive_mode
+        from hftool.io.interactive_mode import run_interactive_mode
         from hftool.cli.commands.task import run_task_command
 
         # Ensure PyTorch is installed before running wizard
@@ -561,24 +566,14 @@ def main(
                 embed_metadata=embed_metadata,
                 open_output=open,
                 wizard_extra_kwargs=params.get("extra_kwargs"),
-                gpu=params.get("gpu", gpu),
+                gpu=params.get("gpu") or gpu,
                 dry_run=dry_run,
             )
         except click.Abort:
             sys.exit(0)
         return
 
-    # Check if interactive mode should be auto-enabled via config/env
     if ctx.invoked_subcommand is None and task is None:
-        from hftool.io.interactive_mode import check_interactive_mode
-
-        if check_interactive_mode(ctx, wizard):
-            # Recursively call with wizard enabled
-            ctx.invoke(main, wizard=True, quiet=quiet, output_json=output_json,
-                      verbose=verbose, embed_metadata=embed_metadata, open=open,
-                      input_literal=input_literal)
-            return
-
         # Show help if not in interactive mode
         click.echo(ctx.get_help())
         return
